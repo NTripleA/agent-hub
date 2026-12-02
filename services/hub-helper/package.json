@@ -1,0 +1,36 @@
+{
+  "name": "hub-helper",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agent Hub helper service: owns hub state and talks to CloudCLI.",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "node --import tsx src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
+    "codex:status": "node --import tsx src/codex-config.ts status",
+    "codex:register": "node --import tsx src/codex-config.ts register",
+    "codex:unregister": "node --import tsx src/codex-config.ts unregister",
+    "telegram:chat-id": "node --import tsx src/telegram-chat-id.ts"
+  },
+  "dependencies": {
+    "@fastify/websocket": "^11.3.8",
+    "better-sqlite3": "^13.2.0",
+    "dotenv": "^18.0.10",
+    "fastify": "^5.12.8",
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.20.7",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,100 @@
+/**
+ * hub-helper entry point. Startup order matters: nothing listens until the
+ * CloudCLI self-test passed (BUILD-PLAN.md D3) and the approval timeouts are
+ * known to be safe (section 4).
+ */
+import { ApprovalService } from './approvals/service.js';
+import { CloudCliTokens, loadCloudCliIdentity, StartupError } from './cloudcli/credentials.js';
+import { CloudCliRest } from './cloudcli/rest.js';
+import { CloudCliSocket } from './cloudcli/socket.js';
+import { loadConfig } from './config.js';
+import { getSetting, openDb, setSetting } from './db.js';
+import { HubEvents } from './events.js';
+import { APPROVAL_TIMEOUT_KEY, createHttpServer, DEFAULT_APPROVAL_TIMEOUT_MINUTES } from './http.js';
+import { createLogger } from './log.js';
+import { cloudCliConfigStale, maxApprovalTimeoutMinutes, selfTest } from './startup.js';
+import { McpEndpoint } from './mcp.js';
+import { TelegramNotifier } from './telegram.js';
+import { ThreadService } from './threads.js';
+
+async function main(): Promise<void> {
+  const log = createLogger();
+  const config = loadConfig();
+  const identity = loadCloudCliIdentity(config.cloudcliEnvPath);
+  const maxTimeout = maxApprovalTimeoutMinutes(identity);
+  if (!identity.hubMcpToken) {
+    throw new StartupError('mcp-token', `HUB_MCP_TOKEN (32+ characters, e.g. \`openssl rand -hex 32\`) is missing from ${identity.envPath}. `
+      + 'Agents read it from CloudCLI\'s environment, so it lives there; add it and restart CloudCLI.');
+  }
+  const mcpToken = identity.hubMcpToken;
+  const tokens = new CloudCliTokens(identity);
+  const rest = new CloudCliRest(config.cloudcliUrl, tokens);
+  await selfTest(rest, identity, config);
+  log.info('cloudcli self-test passed', { signingKeySource: identity.secretSource, cloudcliApprovalTimeoutMinutes: identity.approvalTimeoutMs! / 60_000 });
+
+  const db = openDb(config.dbPath);
+  const configured = getSetting(db, APPROVAL_TIMEOUT_KEY, DEFAULT_APPROVAL_TIMEOUT_MINUTES);
+  if (configured > maxTimeout) {
+    log.warn('approval timeout lowered to stay under CloudCLI\'s', { from: configured, to: maxTimeout });
+    setSetting(db, APPROVAL_TIMEOUT_KEY, maxTimeout);
+  }
+
+  const events = new HubEvents();
+  const notifier = new TelegramNotifier(db, config.telegram, config.publicUrl, log);
+  const socket = new CloudCliSocket(config.cloudcliUrl, tokens, rest, log);
+  const mcpUrl = `http://${config.host === '::1' ? '[::1]' : config.host}:${config.port}/mcp`;
+  const threads = new ThreadService(db, rest, socket, mcpUrl, log);
+  const approvals = new ApprovalService({
+    db, channel: socket, rest, notifier, events, log,
+    timeoutMinutes: () => getSetting(db, APPROVAL_TIMEOUT_KEY, DEFAULT_APPROVAL_TIMEOUT_MINUTES),
+    folderFor: (threadSessionId) => threads.folderFor(threadSessionId),
+    uploadScriptsFor: (cardId) => {
+      if (!cardId) {
+        return [];
+      }
+      const row = db.prepare('SELECT b.approvable_scripts_json AS scripts FROM cards c JOIN boards b ON b.id = c.board_id WHERE c.id = ?').get(cardId) as
+        { scripts: string } | undefined;
+      return row ? (JSON.parse(row.scripts) as string[]) : [];
+    },
+  });
+  const mcp = new McpEndpoint({ db, approvals, threads, notifier, events });
+
+  const app = await createHttpServer({
+    config: { ...config, mcpToken }, db, approvals, threads, mcp, events, log, maxApprovalTimeoutMinutes: maxTimeout,
+    health: () => ({
+      ok: true,
+      cloudcli: {
+        url: config.cloudcliUrl,
+        socketConnected: socket.connected,
+        approvalTimeoutMinutes: identity.approvalTimeoutMs! / 60_000,
+        configStale: cloudCliConfigStale(identity),
+      },
+      approvalTimeoutMinutes: getSetting(db, APPROVAL_TIMEOUT_KEY, DEFAULT_APPROVAL_TIMEOUT_MINUTES),
+      telegramConfigured: notifier.configured,
+      openInbox: approvals.openCount(),
+    }),
+  });
+  await app.listen({ host: config.host, port: config.port });
+  socket.start();
+  approvals.start();
+  log.info('hub-helper listening', { url: `http://${config.host}:${config.port}`, approvalTimeoutMinutes: getSetting(db, APPROVAL_TIMEOUT_KEY, DEFAULT_APPROVAL_TIMEOUT_MINUTES) });
+
+  const shutdown = async (signal: string) => {
+    log.info('shutting down', { signal });
+    approvals.stop();
+    socket.stop();
+    await app.close();
+    db.close();
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+}
+
+main().catch((error: unknown) => {
+  const message = error instanceof StartupError || (error instanceof Error && error.message.startsWith('hub-helper configuration'))
+    ? error.message
+    : `unexpected error: ${error instanceof Error ? error.stack ?? error.message : String(error)}`;
+  process.stderr.write(`hub-helper cannot start: ${message}\n`);
+  process.exit(1);
+});

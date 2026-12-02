@@ -811,3 +811,47 @@ upload backstop.
 **Your call:** add `install dependencies` to the approvable types? Until you say yes, Codex workers that need a new package stop with a
 question on the card. The approvable-type mechanism is generic, so adding it is a small change.
 
+## 13. M1 status (2026-12-02)
+
+**Done, in `services/hub-helper`.** Tests: 48 passing; typecheck clean; oxlint clean (26 files).
+
+- Schema (section 2, plus `approvals.interruptible`, `action_hash` and `inbox_media.root`) and migrations.
+- CloudCLI client:
+  - credentials (D3, with the conditions you set) and the startup self-test, which names the failed step;
+  - REST, and a socket that keeps every running session subscribed, reconnects and replays.
+- Approval flow (section 4): live prompts, the timed interrupt, approve and continue the same session, one-time grants, send back,
+  restart and reconnect recovery, and D9.
+  - "Same action" ignores cosmetic fields: a Bash `description` doesn't matter, the command does.
+- Codex approvals (D2): allowlisted commands, parsed without a shell, run once by the hub, with the output sent back as the next
+  message.
+- Hub tools at `/mcp`: `request_approval`, `request_review` (with media), `ask_user`, `report_result`. All of them do nothing without a
+  valid `hub_ref`.
+- Media with full `Range` support, including HEAD and 416, and symlink-escape checks.
+- Telegram pings (D4: no commands), deduped and retried. The bot token never reaches the log or the database.
+- Owner and cross-site guards, a capped settings endpoint, and an event socket for the UI.
+- `npm run codex:register` / `codex:unregister` (D1) and `npm run telegram:chat-id`.
+
+**Verified live against the running CloudCLI:**
+
+- The self-test passes, and a missing token or a wrong `.env` path makes hub-helper refuse to start with the step named.
+- A hub Claude session with a 1-minute timeout:
+  1. the prompt reached the inbox;
+  2. the interrupt fired 2 ms after the timeout, with no answer sent;
+  3. approved through the API;
+  4. the same session resumed;
+  5. the re-asked command was allowed once by the grant, and the file was written;
+  6. one inbox item, nothing re-prompted.
+- Codex 0.173 reaches `/mcp` over HTTP with `bearer_token_env_var`. For a non-hub `hub_ref` the tool answers "Not an Agent Hub
+  session". A Codex without `HUB_MCP_TOKEN` in its environment, as in a terminal, runs normally.
+
+**Waiting on you:**
+
+1. **Restart CloudCLI** so its agents get `HUB_MCP_TOKEN` (added to `agent-hub-dev/.env`). The auto-mode classifier blocked me from
+   doing it.
+   - Stop: `kill -TERM $(lsof -tiTCP:3001 -sTCP:LISTEN)`. Start: section 11.
+2. **`npm run codex:register`** in `services/hub-helper`. It appends a marked block to `~/.codex/config.toml` after a backup.
+3. Then the remaining live check: a Codex hub session asks to `git push` (to a local bare remote), you approve, the hub pushes once,
+   and Codex gets the output. Plus a live `request_review` from a Claude session.
+4. **Telegram:** a bot token and chat id in `services/hub-helper/.env`, to see a real ping.
+5. **D-deps:** add `install dependencies` as an approvable type (section 12)?
+
