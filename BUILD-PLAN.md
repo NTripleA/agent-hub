@@ -418,8 +418,24 @@ every tool is a no-op outside hub sessions. In practice that means it answers "n
 
 ## 4. The approval flow
 
-The setting `approval.timeout_minutes` defaults to 15. CloudCLI's own timeout is set far above it (`CLAUDE_TOOL_APPROVAL_TIMEOUT_MS=7200000`)
-so hub-helper always acts first. If hub-helper is down, CloudCLI denies after 2 h, which fails safe.
+The setting `approval.timeout_minutes` defaults to 15. CloudCLI's own timeout is set far above it (`CLAUDE_TOOL_APPROVAL_TIMEOUT_MS=7200000`,
+in CloudCLI's `.env` since 2026-12-02 and confirmed live: a prompt was still pending after 75 s).
+
+**The 15-minute interrupt always fires before CloudCLI's 2-hour timeout.** These rules are enforced in code and tested in M1:
+
+1. **Same clock.** `timeout_at` is computed from CloudCLI's own `receivedAt` for the prompt (from `chat.subscribe`'s
+   `pendingPermissions`), not from when hub-helper heard about it. A prompt hub-helper learns about late, after a reconnect or its own
+   restart, gets no extra time.
+2. **Timers survive restarts.** `timeout_at` is stored in SQLite, and a sweep runs every 15 s besides the in-memory timer. On startup, any
+   overdue `live` approval is interrupted immediately.
+3. **A safety margin is enforced.**
+   - At startup, hub-helper reads `CLAUDE_TOOL_APPROVAL_TIMEOUT_MS` from CloudCLI's `.env`. It **refuses to start** if the value is
+     missing or under 60 minutes.
+   - Settings rejects an approval timeout above CloudCLI's value minus 30 minutes, so 90 minutes at most today.
+4. **A stale config is reported.** CloudCLI reads `.env` only when it starts. If `.env` is newer than the running server (start time from
+   `~/.cloudcli/local-server.json`), `/api/health` and Settings say "restart CloudCLI to apply".
+5. **The one case it can't cover:** hub-helper is down for the whole 2 hours. CloudCLI then denies the action, which is the safe failure.
+   The launchd agent with `KeepAlive` (M2, D8) restarts hub-helper, so that case needs it to keep crashing.
 
 ### Claude (live prompts)
 
@@ -483,6 +499,9 @@ This is the "Listen, then Approve and upload" flow. The upload itself is a gated
 
 ## 6. Board and orchestrator
 
+- **Workers never use Codex side questions or forks** unless the stop fix is extended to them. Those start Codex through
+  `codex-app-server.client.ts` and the fork provider, not through the stop launcher, so stopping them can leave commands running. The
+  dispatcher and the orchestrator tools don't call `chat.side_question` or `POST …/fork` for Codex sessions.
 - **Dispatcher (in hub-helper), every 5 s and on events.** For each `ready` card whose deps are `done` and whose board has capacity:
   1. Claim `dispatches(card, stage, attempt)` in one transaction (unique key, so a restart can't spawn twice).
   2. Start the stage's role session with a worker preamble (hub_ref, card body, board instructions, remembered decisions, context paths,
@@ -538,7 +557,15 @@ Each milestone ends with: tests green, a short demo script you can run, and a co
 - **Scaffold:** TypeScript, Fastify, `ws`, `better-sqlite3`, zod, `node:test` + tsx; `.env.example` in the service folder.
 - **Database:** schema and migrations as in section 2.
 - **CloudCLI client:**
-  - JWT handling (D3), REST and WS with reconnect and `lastSeq` resume.
+  - JWT handling (D3, as approved):
+    - CloudCLI's `.env` is read on each start, from a path hub-helper is configured with. Its `JWT_SECRET` is used if set; otherwise
+      `DATABASE_PATH` is followed and `app_config.jwt_secret` is read **read-only**. The secret is never copied into hub-helper's config.
+    - Tokens last 15 minutes. They're created only when a request needs one, held in memory, and replaced a minute before expiry.
+    - They're never written to disk or logs: the logger redacts `authorization` and `token`, and WS URLs never carry `?token=` (the header
+      is used instead).
+    - **Startup self-test:** create a token and call `GET /api/auth/user`. On failure, exit with a clear error naming the step that failed:
+      `.env` not found, database unreadable, secret missing, CloudCLI unreachable, or token rejected.
+  - REST and WS with reconnect and `lastSeq` resume.
   - "Subscribe to everything running" loop.
   - The send rules from section 1.
 - **Media route** with full `Range` support and the allowlist. Tests: 206, suffix ranges, 416, HEAD, symlink escape, path outside the
@@ -703,9 +730,26 @@ Each milestone ends with: tests green, a short demo script you can run, and a co
     - (b) your password in hub-helper's `.env`, then log in for a 7-day token.
   - I recommend (a) with **15-minute** tokens, re-minted as needed. It stores no password, and stopping hub-helper ends its access within
     15 minutes. Rotating the secret cuts everything off at once.
+- **D3, approved 2026-12-02:** 15-minute tokens from the signing secret, read from CloudCLI's own files at runtime, startup self-test, memory only
+  (M1, CloudCLI client). The secret lives in CloudCLI's database, not in `.env` (`JWT_SECRET` isn't set), so "read from `.env`" means
+  following `.env`'s `DATABASE_PATH`.
 - **D4, D5, D6, D9:** accepted as recommended.
 - **D7:** `design/` moved to a private repo.
 - **D8:** launchd user agent in M2, plus a no-sleep setting in M2's done-check.
 - **UI:** "Auto mode" is renamed **"Board rules"**.
 - **M1** adds the Codex dependency check and proposal.
 
+
+## 11. Running the hub build (since 2026-12-02)
+
+- CloudCLI runs from `agent-hub-dev` (branch `hub`) on Node v22.23.5. It's the official build, checksum-verified, at `.local/node`
+  (gitignored, not on the global PATH).
+- `.env` is a copy of the main checkout's. `DATABASE_PATH` is absolute, so it's the same database.
+- Started detached in its own session, logging to `.local/logs/cloudcli.log`.
+- Stop: `kill -TERM $(lsof -tiTCP:3001 -sTCP:LISTEN)`. This is a clean shutdown and removes `~/.cloudcli/local-server.json`.
+- Start:
+
+  ```
+  cd agent-hub-dev
+  nohup env PATH="$PWD/.local/node/bin:$PATH" .local/node/bin/node dist-server/server/index.js >> .local/logs/cloudcli.log 2>&1 < /dev/null &
+  ```
