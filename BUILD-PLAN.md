@@ -753,3 +753,61 @@ Each milestone ends with: tests green, a short demo script you can run, and a co
   cd agent-hub-dev
   nohup env PATH="$PWD/.local/node/bin:$PATH" .local/node/bin/node dist-server/server/index.js >> .local/logs/cloudcli.log 2>&1 < /dev/null &
   ```
+
+## 12. M1 findings (2026-12-02)
+
+### D1: how agents get the hub tools
+
+All results are from real sessions through the running CloudCLI, with a probe MCP server that logs every call. Every temporary edit to
+`~/.codex/config.toml` was restored and checked byte-identical.
+
+| Agent | Per folder | Per session | Global |
+|---|---|---|---|
+| Claude | **Works.** A `.mcp.json` in the session's folder is loaded (CloudCLI runs the SDK with `settingSources: ['project', …]`), even without `enabledMcpjsonServers` | Not possible: CloudCLI takes MCP servers only from `~/.claude.json`, and chat options can't add any | Not needed |
+| Codex | **Doesn't work.** A project `.codex/config.toml`, even in a trusted folder, starts the server, but its tool is never offered to the model | Only via `-c` flags (works on the CLI), which CloudCLI can't pass without a core change | **Works**, but only with `default_tools_approval_mode = "approve"` |
+
+Codex blocks every MCP call under CloudCLI's `acceptEdits` approval policy ("never") unless the server is pre-approved. That's safe here
+because the hub tools can't act on their own: `request_approval` only records a request, and nothing runs until you approve.
+
+**Decision, per your D1 rule:**
+
+- **Claude:** hub-helper writes `.mcp.json` (only its own `agent-hub` entry) into the folders it starts sessions in.
+  - In a git repo it adds `.mcp.json` to `.git/info/exclude`, which is local and never committed.
+  - If the folder already has a `.mcp.json`, hub-helper doesn't touch it. It reports the folder in Settings and doesn't start the session.
+  - Your own terminal sessions in such a folder also see the server, and Claude Code asks you to approve it there. Its tools do nothing
+    without a valid `hub_ref`.
+- **Codex:** one global entry, `[mcp_servers.agent-hub]` in `~/.codex/config.toml`, with `default_tools_approval_mode = "approve"`.
+  - Every tool answers "not a hub session" and has no effect unless its `hub_ref` matches a live hub session.
+  - It's written once, after a backup. Settings shows it and can remove it.
+  - Whether Codex can reach it over HTTP with a bearer token, or needs a small stdio shim, is tested when the endpoint exists.
+
+### Codex and dependencies
+
+Tested in a throwaway folder under Codex 0.173's `workspace-write` sandbox (the CLI CloudCLI runs):
+
+- DNS fails (`curl` exit 6).
+- `npm install` fails.
+- `pip install -r requirements.txt` fails.
+- `npm install --offline` fails too.
+
+**A Codex worker can't add or install any dependency.** The same isolation is what stops push and upload from inside Codex.
+
+**Proposal: a fourth approvable type, `install dependencies`, run by hub-helper like the others (D2).**
+
+- Codex calls `request_approval` with a structured request instead of a shell string: `{manager: npm|pnpm|pip|cargo, add: [name@exact-version], from_lockfile: bool}`.
+- hub-helper builds the command itself:
+  - `npm ci` or `npm install --save-exact name@version`;
+  - `pip install -r requirements.txt` into the project's `.venv`;
+  - `cargo fetch`.
+- It runs in the card's folder with **install scripts off** (`--ignore-scripts`; pip `--only-binary=:all:`).
+- A package that needs its install scripts shows that as an extra, explicit line in the approval. The approval shows the exact packages
+  and versions.
+- Output goes back to the same Codex session as its next message, as for the other types.
+- Where dependencies are known up front, the board's spec stage (Claude, live prompts) can install them before Codex builds.
+
+**Not recommended:** giving build workers network access. That's a global Codex setting, not per board, and it would remove the push and
+upload backstop.
+
+**Your call:** add `install dependencies` to the approvable types? Until you say yes, Codex workers that need a new package stop with a
+question on the card. The approvable-type mechanism is generic, so adding it is a small change.
+
