@@ -1,0 +1,711 @@
+# Agent Hub build plan
+
+Status: **approved 2026-12-02 with changes**, which are folded in below and listed in section 10.
+
+Inputs: the design files (`*.dc.html`, 7 screens, kept in a private repo), the API spike notes ("the spike", private),
+the architecture notes (private). Upstream has 4 commits since the spike (`de4c768b..64d2c973`); none touch
+runtimes, permissions or file serving, so the spike results still hold.
+
+## 1. Shape of the system
+
+```
+ desktop browser ─┐                        ┌──────────── hub-helper :3100 (127.0.0.1) ────────────┐
+                  ├─ HTTPS (tailscale ──►  │ static hub-ui · REST /api · WS /api/events · /mcp     │
+ phone (tailnet) ─┘   serve, never funnel) │ SQLite ~/.agent-hub/hub.db                            │
+                                           │ approval interceptor · dispatcher · Telegram · media  │
+                                           └──────┬─────────────────────────────┬──────────────────┘
+                                   REST + one WS  │ (JWT, server side only)     │ MCP over HTTP (bearer)
+                                                  ▼                             │
+                                   CloudCLI :3001 (127.0.0.1, unchanged ────────┘◄── Claude / Codex
+                                   except the Codex stop fix)                        sessions call hub tools
+```
+
+**The browser only talks to hub-helper.** It never holds a CloudCLI token.
+
+- A CloudCLI token is a shell on this Mac, it lasts 7 days and logout doesn't revoke it (spike section 12). Keeping it server-side means a
+  lost phone or a malicious page never gets one.
+- hub-helper has to hold a CloudCLI WebSocket anyway to see permission prompts for every session.
+- It gives the UI one origin, one port, one auth story and one `tailscale serve` rule.
+
+### Who calls what
+
+| Caller → callee | Transport | Used for |
+|---|---|---|
+| hub-ui → hub-helper | REST `/api/*`, WS `/api/events` | Everything the UI does |
+| hub-helper → CloudCLI | REST | History, sessions, models, capabilities, token usage, running list, scheduled messages, assets |
+| hub-helper → CloudCLI | One WS `/ws` | `chat.send` / `abort` / `subscribe` / `permission-response`, plus the live event stream |
+| agents → hub-helper | MCP over HTTP at `/mcp` | Report results, request reviews, Codex approvals, board tools, Dot tools |
+| hub-helper → Telegram | HTTPS `sendMessage` (outbound only) | Pings |
+| hub-helper → Claude SDK / Codex files | Local | Plan limits (best-effort) |
+
+The CloudCLI passthrough is an **allowlist**, not an open proxy. The phone can't reach the shell, file writes, plugin install or MCP config.
+
+### Calls hub-helper makes to CloudCLI (all tested in the spike)
+
+- Sessions:
+  - list: `GET /api/providers/sessions/recent`, `GET /api/projects`
+  - read and inspect: `GET …/sessions/:id`, `…/messages`, `…/token-usage`, `GET …/sessions/running`
+  - create: `POST /api/providers/sessions`
+- Choices:
+  - `GET /api/providers/:p/models`, `GET /api/providers/capabilities`, `POST …/:p/sessions/:id/active-model`
+  - `chat.send` options: `{model, effort, permissionMode, enforcePermissionMode: true, toolsSettings}`
+- Runs: `chat.send`, `chat.abort`, `chat.subscribe`, `chat.permission-response`.
+- Extras: `POST …/sessions/:id/clear-context` (Claude only), `/api/scheduled-messages`, `/api/assets/files`.
+
+Rules learned in the spike, enforced in one place (`services/hub-helper/src/cloudcli/`):
+
+- **Always send `enforcePermissionMode: true`.** Otherwise `default` after `plan` stays in plan mode.
+- **Never use Claude's own `auto` or `bypassPermissions` for workers.** They skip the permission callback, so nothing could be gated.
+  The UI calls this mode **"Board rules"** (the design's "Auto mode" label is renamed): Claude `default` plus a per-board allowlist
+  (`toolsSettings.allowedTools`); Codex `acceptEdits`.
+- `realpath()` every folder. `/tmp` and `/private/tmp` became two projects.
+- Don't send while `/running` shows `background: true`. That stops the task and produces an early `complete`. Keep rendering events that
+  arrive after `complete`.
+- Codex `complete` has no `success` on good runs. A missing value counts as ok; an `error` event is the failure signal.
+- Token meter:
+  - Claude `used` is the current context. Show it as is.
+  - Codex `used` is a running total for the session. Show "— context" plus the total in a tooltip.
+- Text arrives in whole blocks, not word by word. The UI shows tool events live and a "writing…" state between blocks. Word-by-word
+  streaming would need a core patch, which is excluded.
+
+### Auth on hub-helper
+
+- It binds to `127.0.0.1:3100`. The phone reaches it only through `tailscale serve` (tailnet-only HTTPS). **Never `tailscale funnel`.**
+- Who counts as the owner:
+  - a loopback request without Tailscale headers (the desktop);
+  - a request through `tailscale serve` whose `Tailscale-User-Login` equals the configured owner login.
+- Cross-site protection, because CloudCLI showed `CORS: *` and an open WS origin:
+  - no CORS headers at all;
+  - a strict `Origin` check on every mutation and on the WS upgrade;
+  - mutations require a custom `X-Hub: 1` header (forces a preflight that fails cross-site);
+  - the session cookie is `SameSite=Strict; HttpOnly`.
+- `/mcp` takes a bearer token (in hub-helper's `.env`), stored only in the agents' MCP config.
+- Without these checks, any website open in your browser could approve actions.
+
+### Hosting the UI
+
+- **Production:** `next build` with `output: 'export'`, served by hub-helper as static files. One origin and one port.
+- **Development:** `next dev` on :3000, rewrites `/api/*` to :3100, and the WS connects to :3100 (its Origin allowlist includes :3000).
+- Static export means no server components that fetch data and no Next route handlers. All data comes from hub-helper. Fonts (Inter,
+  JetBrains Mono) are self-hosted through `next/font`, so nothing loads from Google at runtime.
+
+## 2. SQLite schema (hub-helper)
+
+- File: `~/.agent-hub/hub.db` (outside every repo). Engine: `better-sqlite3`, WAL, `foreign_keys=ON`.
+- Migrations: numbered `.sql` files, forward-only, applied in a transaction at startup.
+- Timestamps are ISO-8601 UTC text. IDs are UUIDv7 text unless noted.
+
+```sql
+CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+
+CREATE TABLE settings (                -- approval.timeout_minutes=15, telegram.*, chats.import_roots, dot.folder, owner.tailscale_login …
+  key        TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- ── Threads: one conversation = one or more linked CloudCLI sessions ───────────────────────────
+CREATE TABLE threads (
+  id                TEXT PRIMARY KEY,
+  kind              TEXT NOT NULL CHECK (kind IN ('chat','worker','orchestrator','dot')),
+  title             TEXT NOT NULL,
+  folder            TEXT NOT NULL,                     -- realpath
+  card_id           TEXT REFERENCES cards(id),
+  active_session_id TEXT REFERENCES thread_sessions(id),
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT
+);
+
+CREATE TABLE thread_sessions (
+  id                      TEXT PRIMARY KEY,
+  thread_id               TEXT NOT NULL REFERENCES threads(id),
+  ordinal                 INTEGER NOT NULL,            -- "Session 2 of 2"
+  cloudcli_session_id     TEXT NOT NULL UNIQUE,        -- CloudCLI app session id
+  agent                   TEXT NOT NULL CHECK (agent IN ('claude','codex')),
+  role                    TEXT,                        -- spec | build | review | research | NULL for chats
+  model TEXT, effort TEXT, permission_mode TEXT,
+  allowed_tools_json      TEXT NOT NULL DEFAULT '[]',
+  started_from_handoff_id TEXT REFERENCES handoffs(id),
+  hub_ref                 TEXT NOT NULL UNIQUE,        -- random; the agent passes it to MCP tools so calls map to this session
+  created_at TEXT NOT NULL, last_active_at TEXT,
+  UNIQUE (thread_id, ordinal)
+);
+-- A session found in Chats becomes a thread lazily: on first send, handoff or approval through the hub.
+
+CREATE TABLE handoffs (
+  id              TEXT PRIMARY KEY,
+  thread_id       TEXT NOT NULL REFERENCES threads(id),
+  from_session_id TEXT NOT NULL REFERENCES thread_sessions(id),
+  to_session_id   TEXT REFERENCES thread_sessions(id), -- set when sent
+  direction       TEXT NOT NULL CHECK (direction IN ('forward','return')),
+  summary_md      TEXT NOT NULL DEFAULT '',
+  edited_by_user  INTEGER NOT NULL DEFAULT 0,
+  status          TEXT NOT NULL CHECK (status IN ('drafting','ready','sent','discarded','failed')),
+  created_at TEXT NOT NULL, sent_at TEXT
+);
+
+-- ── Boards and cards ───────────────────────────────────────────────────────────────────────────
+CREATE TABLE boards (
+  id                     TEXT PRIMARY KEY,
+  name                   TEXT NOT NULL,
+  folder                 TEXT NOT NULL,                -- realpath working folder
+  card_prefix            TEXT NOT NULL UNIQUE,         -- 'AH'
+  next_card_number       INTEGER NOT NULL DEFAULT 1,
+  instructions           TEXT NOT NULL DEFAULT '',
+  context_paths_json     TEXT NOT NULL DEFAULT '[]',   -- "always loaded" files
+  max_workers            INTEGER NOT NULL DEFAULT 2 CHECK (max_workers BETWEEN 1 AND 8),
+  gate_before_push       INTEGER NOT NULL DEFAULT 1,
+  gate_before_external   INTEGER NOT NULL DEFAULT 1,
+  auto_build_after_spec  INTEGER NOT NULL DEFAULT 0,
+  remember_decisions     INTEGER NOT NULL DEFAULT 1,
+  on_plan_limit          TEXT NOT NULL DEFAULT 'pause' CHECK (on_plan_limit IN ('pause','other_agent')),
+  orchestrator_thread_id TEXT REFERENCES threads(id),
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT
+);
+
+CREATE TABLE board_roles (
+  board_id           TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  role               TEXT NOT NULL CHECK (role IN ('orchestrator','spec','build','review','research')),
+  agent              TEXT NOT NULL CHECK (agent IN ('claude','codex')),
+  model              TEXT NOT NULL,
+  effort             TEXT,
+  permission_mode    TEXT NOT NULL,                    -- validated against CloudCLI capabilities
+  allowed_tools_json TEXT NOT NULL DEFAULT '[]',       -- Claude allowlist; git push / gh pr never on it
+  PRIMARY KEY (board_id, role)
+);
+
+CREATE TABLE board_decisions (                         -- "Remember decisions I make on this board"
+  id             INTEGER PRIMARY KEY,
+  board_id       TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  text           TEXT NOT NULL,
+  source_card_id TEXT REFERENCES cards(id),
+  created_at     TEXT NOT NULL
+);
+
+CREATE TABLE cards (
+  id                TEXT PRIMARY KEY,
+  board_id          TEXT NOT NULL REFERENCES boards(id),
+  key               TEXT NOT NULL UNIQUE,              -- 'AH-012'
+  title             TEXT NOT NULL,
+  body_md           TEXT NOT NULL DEFAULT '',
+  column            TEXT NOT NULL CHECK (column IN ('draft','ready','picked_up','needs_you','done')),
+  position          REAL NOT NULL,
+  pipeline_json     TEXT NOT NULL DEFAULT '["build"]', -- e.g. ["spec","build","review"]
+  stage_index       INTEGER NOT NULL DEFAULT 0,
+  thread_id         TEXT REFERENCES threads(id),
+  needs_you_reason  TEXT CHECK (needs_you_reason IN ('approval','review','question','error','plan_limit')),
+  branch            TEXT,
+  created_by        TEXT NOT NULL CHECK (created_by IN ('user','orchestrator','dot')),
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, done_at TEXT
+);
+CREATE INDEX cards_board_column ON cards (board_id, column, position);
+
+CREATE TABLE card_deps (                               -- "waits on AH-012"
+  card_id    TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  depends_on TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  PRIMARY KEY (card_id, depends_on)
+);
+
+CREATE TABLE card_events (                             -- timeline: "Moved AH-010 · Needs you → Ready"
+  id          INTEGER PRIMARY KEY,
+  card_id     TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  at          TEXT NOT NULL,
+  actor       TEXT NOT NULL CHECK (actor IN ('user','orchestrator','worker','helper')),
+  kind        TEXT NOT NULL,                           -- moved | assigned | reported | approval | handoff | error
+  detail_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE dispatches (                              -- idempotent worker spawn; a restart never spawns twice
+  id                TEXT PRIMARY KEY,
+  card_id           TEXT NOT NULL REFERENCES cards(id),
+  stage_index       INTEGER NOT NULL,
+  attempt           INTEGER NOT NULL,
+  status            TEXT NOT NULL CHECK (status IN ('claimed','started','finished','failed','abandoned')),
+  thread_session_id TEXT REFERENCES thread_sessions(id),
+  error             TEXT,
+  claimed_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
+  UNIQUE (card_id, stage_index, attempt)
+);
+
+-- ── Approvals, one-shot grants, inbox ─────────────────────────────────────────────────────────
+CREATE TABLE approvals (
+  id                  TEXT PRIMARY KEY,
+  cloudcli_session_id TEXT NOT NULL,
+  thread_session_id   TEXT REFERENCES thread_sessions(id), -- NULL for sessions not started by the hub
+  card_id             TEXT REFERENCES cards(id),
+  agent               TEXT NOT NULL CHECK (agent IN ('claude','codex')),
+  source              TEXT NOT NULL CHECK (source IN ('live_prompt','agent_request')),
+  cloudcli_request_id TEXT,                            -- live prompt id (Claude)
+  tool_name           TEXT NOT NULL,                   -- 'Bash', 'Write', … or 'shell' for Codex requests
+  input_json          TEXT NOT NULL,                   -- exact input shown to you
+  input_hash          TEXT NOT NULL,                   -- sha256 of canonical JSON (sorted keys)
+  summary             TEXT NOT NULL,                   -- "npm install wavesurfer.js"
+  reason              TEXT,                            -- the agent's why
+  status              TEXT NOT NULL CHECK (status IN
+                        ('live','interrupting','waiting','approved','resuming','done','rejected','expired','cancelled')),
+  timeout_at          TEXT,                            -- live prompts: created_at + approval.timeout_minutes
+  decided_via         TEXT CHECK (decided_via IN ('desktop','phone','cloudcli','telegram')),
+  feedback            TEXT,
+  created_at TEXT NOT NULL, interrupted_at TEXT, decided_at TEXT, finished_at TEXT
+);
+CREATE INDEX approvals_open ON approvals (status)
+  WHERE status IN ('live','interrupting','waiting','approved','resuming');
+
+CREATE TABLE grants (                                  -- "allow that exact action once"
+  id                  TEXT PRIMARY KEY,
+  approval_id         TEXT NOT NULL UNIQUE REFERENCES approvals(id),
+  cloudcli_session_id TEXT NOT NULL,
+  tool_name           TEXT NOT NULL,
+  input_hash          TEXT NOT NULL,
+  expires_at          TEXT NOT NULL,                   -- end of the resumed turn, or 30 min
+  consumed_at         TEXT,
+  consumed_request_id TEXT
+);
+
+CREATE TABLE inbox_items (
+  id            TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL CHECK (kind IN ('approval','review','question','error')),
+  category      TEXT NOT NULL DEFAULT 'other',         -- filter chips: media | listing | code | other
+  approval_id   TEXT REFERENCES approvals(id),
+  card_id       TEXT REFERENCES cards(id),
+  thread_id     TEXT REFERENCES threads(id),
+  title TEXT NOT NULL, subtitle TEXT, body_md TEXT,
+  steps_json    TEXT NOT NULL DEFAULT '[]',            -- "What the agent did": [{ok|warn, text}]
+  primary_label TEXT,                                  -- "Approve and upload"
+  status        TEXT NOT NULL CHECK (status IN ('open','snoozed','resolved')),
+  snoozed_until TEXT,
+  resolution    TEXT CHECK (resolution IN ('approved','sent_back','dismissed','superseded')),
+  feedback      TEXT,
+  created_at TEXT NOT NULL, resolved_at TEXT
+);
+CREATE INDEX inbox_open ON inbox_items (status, created_at);
+
+CREATE TABLE inbox_media (                             -- the ONLY files the media route serves
+  id          TEXT PRIMARY KEY,
+  item_id     TEXT NOT NULL REFERENCES inbox_items(id) ON DELETE CASCADE,
+  ordinal     INTEGER NOT NULL,
+  path        TEXT NOT NULL,                           -- realpath, must sit inside the thread's folder
+  mime        TEXT NOT NULL,
+  bytes       INTEGER NOT NULL,
+  duration_ms INTEGER, width INTEGER, height INTEGER,
+  peaks_path  TEXT                                     -- cached waveform peaks (JSON) under ~/.agent-hub/peaks
+);
+
+-- ── Notifications, schedules, usage ───────────────────────────────────────────────────────────
+CREATE TABLE notifications (                           -- dedupe + audit for Telegram
+  id                  TEXT PRIMARY KEY,
+  channel             TEXT NOT NULL CHECK (channel IN ('telegram')),
+  target_kind         TEXT NOT NULL,                   -- approval | inbox_item | card
+  target_id           TEXT NOT NULL,
+  dedupe_key          TEXT NOT NULL UNIQUE,
+  status              TEXT NOT NULL CHECK (status IN ('sent','failed')),
+  provider_message_id TEXT, error TEXT,
+  created_at          TEXT NOT NULL
+);
+
+CREATE TABLE schedules (                               -- Dot reminders and board checks
+  id              TEXT PRIMARY KEY,
+  thread_id       TEXT NOT NULL REFERENCES threads(id),
+  text            TEXT NOT NULL,
+  due_at          TEXT NOT NULL,
+  recurrence_json TEXT,                                -- NULL = once
+  quiet_until     TEXT,                                -- "won't nudge before 8 PM"
+  status          TEXT NOT NULL CHECK (status IN ('pending','fired','cancelled','failed')),
+  created_by      TEXT NOT NULL CHECK (created_by IN ('user','dot','orchestrator')),
+  created_at TEXT NOT NULL, fired_at TEXT
+);
+
+CREATE TABLE usage_snapshots (                         -- plan limits, best-effort
+  id          TEXT PRIMARY KEY,
+  source      TEXT NOT NULL CHECK (source IN ('claude_plan','codex_plan')),
+  ok          INTEGER NOT NULL,
+  payload_json TEXT, error TEXT,
+  captured_at TEXT NOT NULL
+);
+
+CREATE TABLE session_usage (                           -- for "where it went", per board
+  cloudcli_session_id TEXT PRIMARY KEY,
+  agent               TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  updated_at          TEXT NOT NULL
+);
+```
+
+CloudCLI stays the source of truth for transcripts, session titles and projects. hub-helper stores only ids that point into it.
+
+## 3. hub-helper API
+
+- Everything is under `/api` and returns JSON, with `{ error: { code, message } }` on failure.
+- Mutations need `X-Hub: 1` and a same-origin `Origin`.
+- Inputs are validated with zod. The same schemas generate the TypeScript types `hub-ui` imports from `services/hub-helper/src/contract.ts`.
+
+### REST
+
+| Area | Endpoint | Notes |
+|---|---|---|
+| Meta | `GET /api/health` | Also reports CloudCLI reachability and Telegram config |
+| | `GET /api/catalog` | Agents, models, effort levels, permission modes (from CloudCLI), plus which plan bills each agent |
+| Chats | `GET /api/folders?q=` | Sessions grouped by realpath folder. Each folder is tagged `repo` (has `.git`), `folder`, or `loose` (the hub's no-folder area). Filtered by import roots |
+| | `POST /api/threads` | `{folder, agent, model, effort, permissionMode, message}` → CloudCLI session + thread, sends the first message |
+| | `POST /api/threads/adopt` | `{cloudcliSessionId}` → wraps an existing session in a thread |
+| | `GET /api/threads/:id` | Thread, linked sessions, handoffs, approvals (for timeline markers) |
+| | `GET /api/threads/:id/sessions/:sid/messages?offset&limit` | Passthrough to CloudCLI history |
+| | `POST /api/threads/:id/messages` | `{content, attachments?}` → `chat.send` on the active session with the stored selection. 409 while busy or while background work runs (`?force=1` after a confirm) |
+| | `POST /api/threads/:id/stop` | `chat.abort` |
+| | `PUT /api/threads/:id/selection` | `{model, effort, permissionMode}` (same agent) |
+| | `POST /api/threads/:id/clear-context` | Claude only |
+| | `POST /api/threads/:id/scheduled-messages` | `{content, at}` → CloudCLI scheduled messages |
+| | `POST /api/threads/:id/attachments` | Multipart → CloudCLI `/api/assets/files` |
+| Handoff | `POST /api/threads/:id/handoffs` | `{toAgent, model, effort, permissionMode}` → asks the outgoing agent for a summary; returns `{handoffId}` in status `drafting` |
+| | `PUT /api/handoffs/:id` | `{summary_md}`: "Edit before sending" |
+| | `POST /api/handoffs/:id/send` | Forward: new linked session with the summary as its first message. Return: resumes the earlier session with the summary as its next message |
+| Inbox | `GET /api/inbox?status=open&category=` | With counts per category |
+| | `GET /api/inbox/:id` | Item, approval (exact tool input), media list |
+| | `POST /api/inbox/:id/approve` | `{feedback?}` |
+| | `POST /api/inbox/:id/send-back` | `{feedback}` → resumes the same session with your feedback; nothing is approved |
+| | `POST /api/inbox/:id/snooze` | `{until}` |
+| | `POST /api/approvals/:id/answer` | `{allow, message?}` while the prompt is still live (before the timeout) |
+| Media | `GET /api/media/:id` | Serves only files registered on an inbox item. `Range` → 206 with `Content-Range`; `HEAD`; 416 when out of range; `Content-Length` and `Accept-Ranges` always set |
+| | `GET /api/media/:id/peaks` | Waveform peaks, computed once with `ffmpeg` and cached |
+| Board | `GET/POST /api/boards` | |
+| | `GET/PATCH /api/boards/:id` | Settings, roles, gates, limits |
+| | `GET /api/boards/:id/cards` | |
+| | `POST /api/boards/:id/cards` | |
+| | `PATCH /api/cards/:id` | Title, body, pipeline, deps, column, position. Moving to `ready` triggers the dispatcher |
+| | `GET /api/cards/:id/events` | |
+| | `GET /api/boards/:id/decisions` | List remembered decisions |
+| | `DELETE /api/boards/:id/decisions/:id` | Forget one |
+| Dot | `GET /api/dot` | Thread id, status line, watched boards, next check, Needs you / Working / Scheduled / Done today |
+| | `GET /api/schedules` | |
+| | `DELETE /api/schedules/:id` | |
+| Usage | `GET /api/usage?period=week\|month` | Plans: `{status: ok\|stale\|unavailable, asOf, windows[]}`. Shares per board are labelled as estimates |
+| Settings | `GET/PATCH /api/settings` | Approval timeout, Telegram (on/off, detail level), import roots, Dot folder |
+| | `POST /api/settings/telegram/test` | |
+
+### WebSocket `/api/events`
+
+- Client to server:
+  - `{type:'subscribe', sessions:[cloudcliSessionId]}` and `unsubscribe` (live chat streams)
+  - `{type:'subscribe', topics:['inbox','board:<id>','running']}`
+- Server to client:
+  - `session.event`: CloudCLI's normalized event, passed through with its `seq`
+  - `running.changed`
+  - `approval.changed`
+  - `inbox.changed` (with counts, for the nav badge)
+  - `card.changed`
+  - `thread.changed`
+  - `handoff.changed`
+  - `usage.changed`
+- Reconnects resume with `lastSeq` per session, the same way CloudCLI's own client does.
+
+### MCP tools at `/mcp` (agents → hub-helper)
+
+Every tool takes `hub_ref`, which hub-helper puts in each hub session's first message. It maps the call to a session and card.
+Calls with an unknown `hub_ref` are refused.
+
+How the tools reach a session is decided in M1 (D1): per session or per project if possible. If global registration is the only way,
+every tool is a no-op outside hub sessions. In practice that means it answers "not a hub session" and has no side effect.
+
+| Tool | Who | Effect |
+|---|---|---|
+| `report_result({status: done\|blocked\|needs_review, summary, outputs?})` | Workers | Advances or parks the card |
+| `request_review({title, category, steps, files, primary_label})` | Workers | Creates a review inbox item with media; the agent then ends its turn |
+| `ask_user({question})` | Workers, orchestrator | Question inbox item; the card goes to Needs you |
+| `request_approval({action, command, reason})` | Codex | Records a pause point (Codex can't prompt live) |
+| `request_approval` (cont.) | Codex | Refused unless the command matches an approvable type (D2) |
+| `list_cards`, `get_card`, `create_card`, `update_card`, `move_card`, `remember_decision` | Orchestrator, Dot | Board tools |
+| `schedule_reminder`, `list_inbox`, `board_status` | Dot | |
+
+## 4. The approval flow
+
+The setting `approval.timeout_minutes` defaults to 15. CloudCLI's own timeout is set far above it (`CLAUDE_TOOL_APPROVAL_TIMEOUT_MS=7200000`)
+so hub-helper always acts first. If hub-helper is down, CloudCLI denies after 2 h, which fails safe.
+
+### Claude (live prompts)
+
+1. A worker asks to run something. CloudCLI emits `permission_request`.
+   - hub-helper sees it: it subscribes to every running session, re-checking `/running` every 3 s.
+   - It creates an approval (`live`) and an inbox item, pushes `approval.changed`, and sends a Telegram ping.
+2. **Answered within the window** (desktop, phone, or CloudCLI's own UI):
+   - hub-helper sends `chat.permission-response`, or sees `permission_resolved`.
+   - The approval is `done`. A deny with a message is a normal deny you chose.
+3. **No answer by `timeout_at`:**
+   - hub-helper sends `chat.abort` (status `interrupting`, then `waiting`). It does not deny.
+   - The card moves to Needs you, and the timeline records "paused, card moved to Needs you".
+   - Aborting cancels the pending callback, so the turn ends without the tool running.
+4. **You approve later:**
+   - hub-helper creates a grant `{session, tool_name, input_hash}`.
+   - It sends to the **same session**: "Approved: `<summary>`. Continue where you stopped. This exact action is allowed once."
+   - When the resumed turn emits a `permission_request` with the same tool and an identical canonical input, hub-helper answers it
+     `allow` automatically and marks the grant consumed.
+   - If the agent asks for something different, that's a new live prompt and the cycle repeats. Nothing broader is ever allowed.
+   - The grant expires when that turn completes.
+5. **Send back with feedback:** the same session gets your feedback as its next message. No grant.
+6. **CloudCLI restarted mid-prompt:** pending prompts live only in CloudCLI's memory. After reconnecting, a `live` approval that's no longer in
+   `pendingPermissions` becomes `waiting`, exactly as if it had been interrupted, and step 4 still works.
+
+### Codex (no live prompts, so it always pauses)
+
+1. Codex workers run in `acceptEdits`: `workspace-write` sandbox, no network by default. To be verified on this machine in M1 (spike: a write
+   outside the folder failed with `Operation not permitted`).
+2. The worker preamble and board instructions say: before pushing, opening a PR, uploading or anything outside the folder, call
+   `request_approval` and end the turn. The sandbox backs this up, since push and uploads need network.
+3. `request_approval` records the approval (`waiting`) with the exact command and returns "Recorded as #id. End your turn now." When the turn
+   completes, the card moves to Needs you and Telegram pings. There's no 15-minute wait, because nobody can answer live.
+4. **On approve:** hub-helper runs the stored command itself, once, in the card's folder, outside the sandbox, as you.
+   - Only **approvable types** are ever run: `git push`, `gh pr create`, and upload scripts registered per board (D2). Never arbitrary shell.
+   - Commands are parsed into argv and run with `execFile`, never through a shell. Anything with shell operators, redirection, or
+     substitution is refused at `request_approval` time, so you never see it as approvable.
+   - The output (exit code, stdout/stderr, trimmed) goes to the **same session as its next message**: "Approved #id and run by the hub:
+     … Continue."
+   - Each approval runs at most once. A failed run is reported back, not retried.
+5. Send back works as for Claude.
+
+### Inbox reviews (deliverables, not tool prompts)
+
+`request_review` → inbox item with media → you approve, send back or snooze → the same session resumes with "approved" or your feedback.
+This is the "Listen, then Approve and upload" flow. The upload itself is a gated action, so it still goes through the approval path above.
+
+## 5. Agent switch (linked sessions)
+
+1. You pick another agent in the picker.
+   - hub-helper asks the outgoing session for a handoff summary in a fixed template: Goal, Decided, Branch, Open questions, Files.
+   - The thread must be idle. A Codex session can be asked too.
+   - The reply is stored as a handoff (`ready`). Its text is taken from the turn's final `text` block.
+2. The UI shows it with "Edit before sending".
+3. On send: a new CloudCLI session in the same folder with the chosen agent, model, effort and mode. Its first message is the summary plus
+   the thread's goal.
+   - The timeline shows "Handed to Codex · new session from a handoff summary".
+   - The thread's `active_session_id` moves.
+4. **Switching back** resumes the earlier session (same CloudCLI id). Its next message is a return summary written by the agent you're
+   leaving, so it learns what happened meanwhile.
+5. Same-agent model or effort changes don't create a new session (spike section 8: a model switch keeps the thread).
+
+## 6. Board and orchestrator
+
+- **Dispatcher (in hub-helper), every 5 s and on events.** For each `ready` card whose deps are `done` and whose board has capacity:
+  1. Claim `dispatches(card, stage, attempt)` in one transaction (unique key, so a restart can't spawn twice).
+  2. Start the stage's role session with a worker preamble (hub_ref, card body, board instructions, remembered decisions, context paths,
+     gate rules).
+  3. Move the card to `picked_up`.
+- **When the turn completes:**
+  - `report_result` decides the next step: next stage, `done`, or Needs you.
+  - A turn that ends with no report, an error, or a plan-limit error goes to Needs you with that reason.
+  - Retries are capped (2) and never automatic for gated actions.
+- **Orchestrator:** a Claude thread (kind `orchestrator`) in the board folder, with the board MCP tools. It reads instructions and context
+  on every message. The Board screen's left panel is that thread.
+- **Gates:**
+  - Claude: `git push` and `gh pr` are never on a role's allowlist, so they always prompt. Same for uploads.
+  - Codex: `request_approval` plus the sandbox.
+- **"When a plan limit is hit":** "Pause the card and tell me", or "Switch to the other agent" (a handoff, section 5). "Switch that role to
+  its API key" is **deferred**: CloudCLI runs every Claude session with its server environment, and per-run keys would need a core change.
+
+## 7. Milestones
+
+All work is on branches from `upstream/main`, in a separate worktree, so the checkout the running CloudCLI uses never switches branch:
+
+- `fix/codex-stop-process-group`: M0 code only, kept clean so it can go upstream (asking before any push).
+- `hub`: merges the M0 branch and holds `apps/hub-ui`, `services/hub-helper` and this file. One local commit (or a small series) per
+  milestone. Conventional Commits, as husky requires.
+- `apps/` and `services/` each get their own `package.json` and lockfile. The root `package.json` is untouched. All deps are local; nothing global.
+
+Each milestone ends with: tests green, a short demo script you can run, and a commit. Live checks use a throwaway folder and Haiku /
+`gpt-5.6-luna`, and stop every session they start.
+
+### M0: Codex stop fix + approval timeout config
+
+- **First measure.** Start a Codex turn running `python3 -c 'import time;time.sleep(60)'` and record the PID, PGID and SID of the CLI and the
+  command.
+  - Today the SDK spawns the CLI in CloudCLI's own process group (`@openai/codex-sdk` `spawn(..., {env, signal})`, not detached).
+  - So "kill the group" as-is would kill CloudCLI.
+- **Fix** (in `server/modules/providers/list/codex/`):
+  - Start the CLI through a small launcher (`codexPathOverride`), used for both the bundled and the user CLI. The launcher spawns the real
+    CLI `detached` (own process group) and forwards stdio.
+  - On SIGTERM or abort it sends SIGTERM to `-pgid`, then SIGKILL after 3 s.
+  - If the measurement shows Codex puts commands in their own group or session (its sandbox may), fall back to killing a snapshot of the
+    descendant tree taken just before the abort.
+  - `abortCodexSession` waits for the group to exit, up to 5 s.
+- **Tests:**
+  - A unit test with a fake CLI that spawns a grandchild `sleep`: after abort, neither is alive and the test runner survives.
+  - The spike repro live: the command is gone within 3 s and `/running` is clear.
+  - The full server suite. Two macOS path failures already exist in `codex-cli.test.ts`; they're unrelated.
+- **Approval timeout:** documented in `services/hub-helper/README.md`. You add `CLAUDE_TOOL_APPROVAL_TIMEOUT_MS=7200000` to CloudCLI's
+  `.env` yourself (I never commit `.env`).
+- **Restart:** loading the fix and the timeout needs a CloudCLI restart from the `hub` build. **You do that**; I won't restart it.
+
+### M1: hub-helper skeleton
+
+- **Scaffold:** TypeScript, Fastify, `ws`, `better-sqlite3`, zod, `node:test` + tsx; `.env.example` in the service folder.
+- **Database:** schema and migrations as in section 2.
+- **CloudCLI client:**
+  - JWT handling (D3), REST and WS with reconnect and `lastSeq` resume.
+  - "Subscribe to everything running" loop.
+  - The send rules from section 1.
+- **Media route** with full `Range` support and the allowlist. Tests: 206, suffix ranges, 416, HEAD, symlink escape, path outside the
+  folder, a file deleted after registration.
+- **Approval interceptor:**
+  - the state machine from section 4, timeout-driven interrupt, grants and auto-answer, restart recovery;
+  - the Codex `request_approval` path, the approvable-type parser, and the run-and-report-back step;
+  - tested against a fake CloudCLI WS server.
+- **MCP endpoint** (HTTP, bearer) with the worker tools.
+- **D1 check, before any registration:** can a hub-started session get the tool server without touching global config? Candidates:
+  - Claude:
+    - a `.mcp.json` in the session's folder, which the SDK may load via `settingSources: ['project']` (and may need
+      `enabledMcpjsonServers` in that folder's `.claude/settings.local.json`);
+    - CloudCLI's per-project scope (`projects[cwd].mcpServers`), which lives inside `~/.claude.json`.
+  - Codex:
+    - a project `.codex/config.toml`;
+    - `-c mcp_servers.…` overrides (CloudCLI exposes neither today).
+  - Each is tested with a throwaway folder. If only global works, register globally with the no-op behaviour above, and ask you first.
+- **Codex and dependencies (check and proposal):** with `workspace-write` and network blocked, see what `npm install`, `pip install`
+  and `cargo fetch` do in a throwaway folder: which fail, and with what error. Then propose one approach, likely one of:
+  - a gated `install dependencies` approvable type that hub-helper runs (from the lockfile only);
+  - a per-board setting that gives build workers network access;
+  - a Claude spec stage that installs dependencies before Codex builds.
+- **Telegram notifier:**
+  - `sendMessage` with dedupe and backoff;
+  - a setup helper that reads your chat id after you message the bot;
+  - message detail per D4.
+- **Owner auth and CSRF guards.**
+- **Live smoke test** with the timeout set to 1 minute (throwaway folder, Haiku):
+  1. a prompt;
+  2. no answer;
+  3. interrupt;
+  4. approve through the API;
+  5. the same session continues;
+  6. the exact action is auto-allowed once;
+  7. a second identical request prompts again.
+
+### M2: Inbox, desktop and phone, end to end
+
+- **hub-ui scaffold:** Next.js App Router, TypeScript, static export, CSS variables taken from the design tokens, self-hosted fonts.
+- **App shell:** nav with Dot, Chats, Board, Inbox (live count), Usage, Settings. PRs, Schedules and Projects appear in the design but
+  aren't in M0–M5; they're hidden until scoped.
+- **Inbox (desktop):**
+  - list with category filters and counts;
+  - review pane: audio player with waveform from peaks, play/pause, scrubbing via `Range`, thumbnail, "What the agent did", optional
+    feedback, Approve / Send back / Snooze, the approved status line;
+  - approval pane: exact tool and input, Allow once / Send back.
+- **Phone layout** (`InboxPhone`, below 900 px): the same data and a single column.
+- **No-sleep setting** (Settings > Notifications, on by default once hub-helper runs as a service): hub-helper holds a
+  `caffeinate -i` child while it runs, so idle sleep can't stop approvals. It doesn't stop a closed lid or low battery from sleeping.
+  Settings shows the current state.
+- hub-helper serves the static build. Doc for `tailscale serve` (D5).
+- **Optional (D8):** run hub-helper as a `launchd` user agent so approvals keep working when no terminal is open.
+- **End-to-end checks:**
+  - Playwright as a local dev dependency, desktop and phone viewports: the M1 scenarios driven from the UI;
+  - a review item with an mp3 that seeks;
+  - a Codex request approved from the phone viewport.
+- **Manual check:** real iOS Safari over Tailscale, play and seek the mp3.
+- **Done-check includes:** with the Mac idle past its sleep timer and the screen locked, a phone approval still lands. Confirmed
+  with `pmset -g assertions` showing hub-helper's assertion.
+
+### M3: Chats
+
+- **Folder list:** grouped by folder, repo / folder / loose badges, search, New chat, Rescan, "Choose folders" (import roots).
+- **Thread view:**
+  - history rendering (text, thinking, tool calls with results), live events, Stop;
+  - session dividers and approval markers in the timeline.
+- **Picker dialog:**
+  - Agent: Claude Code, Codex. "Other CLI…" hidden.
+  - Model list and effort levels: from CloudCLI's catalog.
+  - "Billed to": read-only, from each provider's auth status.
+  - Permissions: "Board rules" plus CloudCLI's other modes, mapped as in section 1.
+- **Composer:**
+  - token meter (per the rules above), clear context (Claude only), schedule message, attach file;
+  - "Tab to change modes" cycles the hub's modes;
+  - Enter / Shift+Enter.
+- **Linked-session handoff:** section 5, including View summary / Edit before sending and switching back.
+- **Guard:** warns before sending into a session with background work.
+
+### M4: Board + orchestrator
+
+- **Columns:** Draft, Ready, Picked up, Needs you, Done.
+- **Card editing:** drag and drop, New card, pipeline badges ("spec Claude → build Codex"), deps ("waits on AH-012"), running timers.
+- **Dispatcher**, worker preamble, `report_result` handling, retries, capacity.
+- **Orchestrator thread** with the board tools; the board's chat panel; the timeline of moves.
+- **Board settings:**
+  - instructions, context files, remembered decisions;
+  - roles table (agent, model, effort, billed-to), workers at once;
+  - gates, "Start building as soon as I approve a spec";
+  - plan-limit policy: pause or other agent.
+- **Checks:**
+  - two cards on a throwaway board: one Claude spec→build, one Codex build that hits the push gate;
+  - kill and restart hub-helper mid-run: nothing spawns twice.
+
+### M5: Dot, Settings, Usage
+
+- **Dot:**
+  - a long-lived Claude thread in its own folder (default `~/.agent-hub/dot`, outside every repo), with memory as plain files there;
+  - board and inbox tools;
+  - reminders through the `schedules` table, honoring quiet hours;
+  - a morning check that summarizes overnight activity;
+  - the "Dot's work" panel: Needs you, Working, Scheduled, Done today.
+- **Settings:**
+  - Dot, Chat import folders, Notifications (Telegram on/off, detail level, test, approval timeout);
+  - Accounts: read-only login status per agent;
+  - API keys are deferred, as is the API-key fallback.
+- **Usage:**
+  - Claude plan: the experimental SDK usage call from hub-helper, with a pinned SDK version and `USER` set for the Keychain login. Any
+    failure → **"unavailable"** with the reason.
+  - ChatGPT plan: `rate_limits` from the newest Codex session file → shown as of the last Codex run, **"stale"** after 6 h, and
+    "unavailable" if none.
+  - "Where it went": token shares per board from `session_usage`, labelled as estimates.
+  - API spend: shown as "not connected"; it needs provider admin keys and isn't in scope.
+
+## 8. Decisions I need from you
+
+| # | Question | My recommendation |
+|---|---|---|
+| D1 | The hub MCP server has to be registered in **`~/.claude.json` and `~/.codex/config.toml` (global user config)**. Every Claude and Codex session then lists the hub tools; they refuse calls without a valid `hub_ref`. Needed for Codex pause/resume, worker reports, and the orchestrator and Dot tools. | Yes, in M1, through CloudCLI's MCP settings API (user scope). The alternative, parsing text markers in replies, is fragile |
+| D2 | ~~Codex runs the approved command~~ **Decided:** hub-helper runs it itself, allowlisted types only (git push, gh pr create, board upload scripts), output sent back as Codex's next message. | — |
+| D3 | **Reopened (see section 10).** A CloudCLI API key doesn't work for hub-helper | Minting short-lived JWTs, unless you choose otherwise |
+| D4 | What Telegram messages contain. Telegram's servers see whatever is sent. | Card title + "needs you" + a tailnet link. No commands or file paths. Approve buttons in Telegram: not now |
+| D5 | Phone access via `tailscale serve` to `127.0.0.1:3100` (tailnet-only HTTPS). You run that command. | Yes. Never `funnel` |
+| D6 | After M0, CloudCLI has to run from the `hub` build to get the stop fix. That needs a restart, which you do. | Restart when you're not mid-chat |
+| D7 | `design/` is untracked, and the screens contain real board and channel names. `agent-hub` is a public fork. | Don't commit `design/` here (move it to a private repo). The UI ships with neutral sample data; real boards are created at runtime |
+| D8 | hub-helper as a `launchd` user agent (writes `~/Library/LaunchAgents/…`). | Yes, in M2, after you OK it |
+| D9 | Permission prompts from CloudCLI sessions the hub didn't start (your ordinary chats). | Show them in the Inbox and ping, but **don't** auto-interrupt them after 15 min |
+
+## 9. Risks and limits I already know
+
+- **Interrupt then resume depends on the agent re-asking for the same action.** If it asks for something slightly different, you get a fresh
+  prompt rather than a silent allow. That's the safe failure.
+- **Text arrives in blocks.** Word-by-word Claude streaming needs a core patch (`includePartialMessages`), which is outside the "only the
+  Codex fix" rule.
+- **The Claude plan-usage call is explicitly experimental.** Hence the "unavailable" state, a pinned SDK, and a contract test that fails
+  loudly when it changes.
+- **Codex's no-network sandbox is the backstop for gates.** If your Codex config enables network for `workspace-write`, the gate becomes
+  instruction-only. M1 checks this and warns in Settings.
+- **CloudCLI's `auto` / `bypassPermissions` modes skip prompts entirely.** The hub never uses them for workers. Your own chats can still
+  pick them, and those can't be gated.
+- **Interrupting a Claude turn while a background task runs stops the task.** The background-work trap from the spike. The dispatcher
+  checks `/running` before sending.
+- **Out of scope for M0–M5:** PRs, Schedules and Projects tabs; "Other CLI…" (Cursor, OpenCode); per-role API keys and the API-key
+  fallback; API spend; word-by-word streaming.
+
+## 10. Changes made at approval (2026-12-02)
+
+- **D1:** check per-session or per-project tool registration first (M1). Global only as a fallback, with tools that are no-ops outside hub
+  sessions.
+- **D2:** hub-helper runs approved Codex actions itself, allowlisted types only, output back as the next message (section 4).
+- **D3, reopened: why not a CloudCLI API key.** It doesn't work, for a concrete reason.
+  - CloudCLI accepts API keys only on its three `/api/agent` routes (`agent.routes.ts:101`, used at `:905`, `:914`, `:928`). Every other
+    route and the `/ws` socket check only the JWT; the spike got 401 using the key on `/api/projects`.
+  - `/api/agent` can start or continue a run and stream it. It can't:
+    - see or answer permission prompts (WS only);
+    - subscribe to sessions it didn't start;
+    - read history, list sessions, list what's running, or stop a run;
+    - change the model of an existing session.
+  - Making keys work elsewhere is a core change, which is ruled out.
+  - The remaining options are both JWTs, and neither is revocable per client:
+    - (a) mint short-lived tokens from the signing secret, read-only from CloudCLI's DB;
+    - (b) your password in hub-helper's `.env`, then log in for a 7-day token.
+  - I recommend (a) with **15-minute** tokens, re-minted as needed. It stores no password, and stopping hub-helper ends its access within
+    15 minutes. Rotating the secret cuts everything off at once.
+- **D4, D5, D6, D9:** accepted as recommended.
+- **D7:** `design/` moved to a private repo.
+- **D8:** launchd user agent in M2, plus a no-sleep setting in M2's done-check.
+- **UI:** "Auto mode" is renamed **"Board rules"**.
+- **M1** adds the Codex dependency check and proposal.
+
