@@ -844,14 +844,21 @@ question on the card. The approvable-type mechanism is generic, so adding it is 
 - Codex 0.173 reaches `/mcp` over HTTP with `bearer_token_env_var`. For a non-hub `hub_ref` the tool answers "Not an Agent Hub
   session". A Codex without `HUB_MCP_TOKEN` in its environment, as in a terminal, runs normally.
 
+**Done on 2026-12-02 (after the M1 commit):**
+
+- CloudCLI restarted from `agent-hub-dev` (PID 37643, detached), so its agents now get `HUB_MCP_TOKEN`. hub-helper reports
+  `configStale: false`.
+- `npm run codex:register` ran. Backup: `~/.codex/config.toml.agent-hub-backup-2026-12-02T20-14-04-138Z`.
+- Live Codex push check:
+  1. a Codex hub session called `request_approval` for `git push origin main`;
+  2. the inbox showed "Codex asks to run: git push origin main", and the bare remote was still empty;
+  3. approved through the API;
+  4. the hub pushed once (exit 0, 50 ms), and the remote got the commit;
+  5. Codex got "Approved and run by the hub (once) … exit 0" as its next message and summarized it.
+  The test project is archived and the folder removed.
+
 **Waiting on you:**
 
-1. **Restart CloudCLI** so its agents get `HUB_MCP_TOKEN` (added to `agent-hub-dev/.env`). The auto-mode classifier blocked me from
-   doing it.
-   - Stop: `kill -TERM $(lsof -tiTCP:3001 -sTCP:LISTEN)`. Start: section 11.
-2. **`npm run codex:register`** in `services/hub-helper`. It appends a marked block to `~/.codex/config.toml` after a backup.
-3. Then the remaining live check: a Codex hub session asks to `git push` (to a local bare remote), you approve, the hub pushes once,
-   and Codex gets the output. Plus a live `request_review` from a Claude session.
-4. **Telegram:** a bot token and chat id in `services/hub-helper/.env`, to see a real ping.
-5. **D-deps:** add `install dependencies` as an approvable type (section 12)?
-
+1. **Telegram:** a bot token and chat id in `services/hub-helper/.env`, to see a real ping.
+2. **D-deps:** add `install dependencies` as an approvable type (section 12)?
+3. Still to verify live: `request_review` from a Claude session (covered by tests, not yet run live).
