@@ -3,6 +3,8 @@
  * CloudCLI self-test passed (BUILD-PLAN.md D3) and the approval timeouts are
  * known to be safe (section 4).
  */
+import path from 'node:path';
+
 import { ApprovalService } from './approvals/service.js';
 import { CloudCliTokens, loadCloudCliIdentity, StartupError } from './cloudcli/credentials.js';
 import { CloudCliRest } from './cloudcli/rest.js';
@@ -11,7 +13,9 @@ import { loadConfig } from './config.js';
 import { getSetting, openDb, setSetting } from './db.js';
 import { HubEvents } from './events.js';
 import { APPROVAL_TIMEOUT_KEY, createHttpServer, DEFAULT_APPROVAL_TIMEOUT_MINUTES } from './http.js';
+import { KEEP_AWAKE_KEY, KeepAwake, keepAwakeDefault } from './keep-awake.js';
 import { createLogger } from './log.js';
+import { findFfmpeg, PeaksService } from './peaks.js';
 import { cloudCliConfigStale, maxApprovalTimeoutMinutes, selfTest } from './startup.js';
 import { McpEndpoint } from './mcp.js';
 import { TelegramNotifier } from './telegram.js';
@@ -59,8 +63,26 @@ async function main(): Promise<void> {
   });
   const mcp = new McpEndpoint({ db, approvals, threads, notifier, events });
 
+  const ffmpeg = findFfmpeg();
+  if (!ffmpeg) {
+    log.warn('ffmpeg not found: audio plays, but without a waveform');
+  }
+  const peaks = new PeaksService(db, path.join(config.dataDir, 'peaks'), ffmpeg, log);
+  const keepAwake = new KeepAwake(log);
+  keepAwake.set(getSetting(db, KEEP_AWAKE_KEY, keepAwakeDefault()));
+  const telegram = {
+    configured: notifier.configured,
+    test: async () => {
+      const dedupeKey = `test:${Date.now()}`;
+      await notifier.notify({ dedupeKey, targetKind: 'inbox_item', targetId: 'test', title: 'Test ping', need: 'Telegram is set up. No action needed.' });
+      const row = db.prepare('SELECT status, error FROM notifications WHERE dedupe_key = ?').get(dedupeKey) as { status: string; error: string | null } | undefined;
+      return { sent: row?.status === 'sent', error: row?.status === 'sent' ? null : row?.error ?? 'not sent' };
+    },
+  };
+
   const app = await createHttpServer({
     config: { ...config, mcpToken }, db, approvals, threads, mcp, events, log, maxApprovalTimeoutMinutes: maxTimeout,
+    peaks, keepAwake, telegram, uiDir: config.uiDir,
     health: () => ({
       ok: true,
       cloudcli: {
@@ -72,6 +94,7 @@ async function main(): Promise<void> {
       approvalTimeoutMinutes: getSetting(db, APPROVAL_TIMEOUT_KEY, DEFAULT_APPROVAL_TIMEOUT_MINUTES),
       telegramConfigured: notifier.configured,
       openInbox: approvals.openCount(),
+      keepAwake: keepAwake.state(),
     }),
   });
   await app.listen({ host: config.host, port: config.port });
@@ -82,6 +105,7 @@ async function main(): Promise<void> {
   const shutdown = async (signal: string) => {
     log.info('shutting down', { signal });
     approvals.stop();
+    keepAwake.stop();
     socket.stop();
     await app.close();
     db.close();

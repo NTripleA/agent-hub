@@ -12,6 +12,7 @@ import type { CloudCliRest } from './cloudcli/rest.js';
 import type { SessionChannel } from './cloudcli/socket.js';
 import { iso, newId, type Clock, type Db } from './db.js';
 import type { Logger } from './log.js';
+import { hubSendOptions } from './session-options.js';
 
 export type Agent = 'claude' | 'codex';
 
@@ -131,7 +132,7 @@ export class ThreadService {
 
     await this.channel.sendMessage(sessionId, `${sessionPreamble(input.agent, hubRef)}\n\n${input.message}`, {
       ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}),
-      permissionMode, enforcePermissionMode: true,
+      ...hubSendOptions(input.agent, permissionMode),
     });
     this.log.info('hub session started', { threadId, agent: input.agent });
     return { threadId, threadSessionId, cloudcliSessionId: sessionId, hubRef };

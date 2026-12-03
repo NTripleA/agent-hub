@@ -79,7 +79,12 @@ test('approve after the interrupt: same session continues, and exactly that acti
   assert.equal(h.channel.messages.length, 1);
   assert.equal(h.channel.messages[0]?.sessionId, 's1', 'the SAME session continues');
   assert.match(h.channel.messages[0]?.content ?? '', /^Approved by you: npm install wavesurfer\.js/);
-  assert.deepEqual(h.channel.messages[0]?.options, { permissionMode: 'default', enforcePermissionMode: true });
+  assert.deepEqual(h.channel.messages[0]?.options, {
+    permissionMode: 'default',
+    enforcePermissionMode: true,
+    // Only the hub's own tools are pre-allowed; the approved Bash command still goes through the one-time grant.
+    toolsSettings: { allowedTools: ['mcp__agent-hub__request_review', 'mcp__agent-hub__ask_user', 'mcp__agent-hub__report_result'], disallowedTools: [], skipPermissions: false },
+  });
   assert.equal(approvalRows(h.db)[0]?.status, 'resuming');
 
   // The resumed turn re-asks the same command, with a reworded description: allowed automatically.

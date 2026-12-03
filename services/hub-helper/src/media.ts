@@ -83,8 +83,15 @@ export type OpenedMedia =
   | { ok: true; plan: MediaPlan; open: () => fs.ReadStream | null }
   | { ok: false; status: 404 | 403; error: string };
 
-/** Looks up a registered file, checks it is still inside its root, and plans the response. */
-export function openMedia(db: Db, id: string, headers: { range?: string | undefined; ifRange?: string | undefined }): OpenedMedia {
+export type ResolvedMedia =
+  | { ok: true; row: MediaRow; real: string; stat: fs.Stats }
+  | { ok: false; status: 404 | 403; error: string };
+
+/**
+ * Looks up a registered file and checks it is still a file inside its root.
+ * Runs on every request, so a symlink swapped in after registration can't escape.
+ */
+export function resolveMedia(db: Db, id: string): ResolvedMedia {
   const row = db.prepare('SELECT id, root, path, mime FROM inbox_media WHERE id = ?').get(id) as MediaRow | undefined;
   if (!row) {
     return { ok: false, status: 404, error: 'media not found' };
@@ -109,6 +116,16 @@ export function openMedia(db: Db, id: string, headers: { range?: string | undefi
   if (!stat.isFile()) {
     return { ok: false, status: 404, error: 'not a file' };
   }
+  return { ok: true, row, real, stat };
+}
+
+/** Resolves a registered file (resolveMedia) and plans the response. */
+export function openMedia(db: Db, id: string, headers: { range?: string | undefined; ifRange?: string | undefined }): OpenedMedia {
+  const resolved = resolveMedia(db, id);
+  if (!resolved.ok) {
+    return resolved;
+  }
+  const { row, real, stat } = resolved;
   const plan = planMediaResponse({ size: stat.size, mtimeMs: stat.mtimeMs, mime: row.mime, range: headers.range, ifRange: headers.ifRange });
   return {
     ok: true,

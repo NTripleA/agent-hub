@@ -1,0 +1,34 @@
+import type { APIRequestContext, Page } from '@playwright/test';
+
+/** Controls of services/hub-helper/test/e2e-server.ts (a fake CloudCLI behind the real hub-helper). */
+export function hub(request: APIRequestContext) {
+  const post = async <T>(path: string, data: object = {}): Promise<T> => {
+    const response = await request.post(path, { data, headers: { 'x-hub': '1' } });
+    if (!response.ok()) {
+      throw new Error(`${path}: ${response.status()} ${await response.text()}`);
+    }
+    return (await response.json()) as T;
+  };
+  return {
+    reset: () => post('/__test/reset'),
+    prompt: (input: object, tool = 'Bash', session = 'claude-1') =>
+      post<{ requestId: string; approvalId: string; itemId: string }>('/__test/prompt', { session, tool, input }),
+    expire: (approvalId: string) => post<{ status: string }>('/__test/expire', { approvalId }),
+    codex: (command: string) => post<{ itemId: string; text: string }>('/__test/codex', { command }),
+    review: (title: string, steps: Array<{ ok: boolean; text: string }> = []) => post<{ itemId: string }>('/__test/review', { title, steps }),
+    question: (question: string) => post<{ itemId: string }>('/__test/question', { question }),
+    busy: (session: string, busy: boolean) => post('/__test/busy', { session, busy }),
+    complete: (session: string) => post('/__test/complete', { session }),
+    state: async () => (await (await request.get('/__test/state')).json()) as {
+      frames: Array<Record<string, unknown>>;
+      messages: Array<{ sessionId: string; content: string; options: Record<string, unknown> }>;
+      actions: Array<{ argv: string[] }>;
+      ranges: string[];
+      grants: Array<{ tool_name: string; consumed_at: string | null }>;
+    },
+  };
+}
+
+export async function openItem(page: Page, itemId: string) {
+  await page.goto(`/inbox/?item=${itemId}`);
+}

@@ -862,3 +862,72 @@ question on the card. The approvable-type mechanism is generic, so adding it is 
 1. **Telegram:** a bot token and chat id in `services/hub-helper/.env`, to see a real ping.
 2. **D-deps:** add `install dependencies` as an approvable type (section 12)?
 3. Still to verify live: `request_review` from a Claude session (covered by tests, not yet run live).
+
+## 14. M2 status (2026-12-03)
+
+**Built:** `apps/hub-ui` (Next.js 16, static export) and the M2 parts of hub-helper.
+
+- **Inbox, desktop and phone.**
+  - List with category chips and counts; open items first, then snoozed ones; "recently resolved".
+  - Approval pane: the exact input (Bash command, file and content, edits as before/after, or the Codex argv and folder), a live
+    countdown to the pause, and what approving does.
+  - Review pane: audio player with a waveform from cached peaks, click/drag/keyboard seeking over `Range`, images and video,
+    "What the agent did".
+  - Questions get an answer box instead of Approve.
+  - Phone layout below 900 px, as in `InboxPhone`.
+  - Live updates over `/api/events`; the nav badge and tab title carry the count.
+- **Settings (M2 part):** approval timeout (capped), no-sleep switch with its live state, Telegram test ping, CloudCLI connection and a
+  stale-config warning.
+- **hub-helper additions:** `GET /api/inbox?status=active&category=` with counts, a richer `GET /api/inbox/:id`,
+  `GET /api/media/:id/peaks`, `PATCH /api/settings {keepAwake}`, `POST /api/settings/telegram/test`, serving `apps/hub-ui/out`,
+  ping links `/inbox/<id>` redirected into the app, `npm run service:*` (launchd, D8).
+- Dot, Chats, Board and Usage are placeholders. PRs, Schedules and Projects are left out of the nav, as planned.
+
+**Changes found necessary while building (recorded so later milestones keep them):**
+
+1. **Decisions wait for the agent's turn to end.** An agent that calls `request_review` is usually still finishing its turn
+   when you answer, and CloudCLI refuses messages mid-turn (`RUN_IN_PROGRESS`). Live, this left an approved review stuck open. Now
+   the item resolves at once and the message is kept (`inbox_items.outbox_message`, migration 002). It's delivered on the
+   session's `complete`, with the 15 s sweep as a backstop that never sends into a running session. Verified live: a review approved
+   mid-turn was delivered when the turn ended.
+2. **The hub's reporting tools are pre-allowed for Claude hub sessions.** That's `request_review`, `ask_user` and `report_result`,
+   via `toolsSettings.allowedTools`. Otherwise each would raise its own permission prompt before the real decision. They file things
+   for you and run nothing. Nothing else is pre-allowed.
+3. **Every hub message re-asserts the session's mode.** Answering a question used to send no mode at all.
+4. **The owner check fails closed behind a proxy.** Only a direct request to a loopback `Host` counts as the desktop. Anything
+   proxied (another `Host`, `X-Forwarded-*`, `Tailscale-*`) must carry `HUB_OWNER_TAILSCALE_LOGIN`. Otherwise a tailnet device
+   with no user identity (a tagged server, for example) would have passed as the desktop through `tailscale serve`.
+5. **No framing:** `X-Frame-Options: DENY` and `frame-ancestors 'none'` on every response (clickjacking on the approve buttons).
+
+**Verified:**
+
+- hub-helper: 65 tests, typecheck clean.
+- hub-ui: typecheck clean, `next build` with no warnings, oxlint clean on both packages.
+- Browser tests (Playwright, installed Chrome, no download): 12 scenarios at desktop and phone sizes. Passed 3× in a row (36/36).
+  - live allow;
+  - timeout → pause (abort, never a deny) → approve → same session → the re-ask allowed once by the grant;
+  - send back with feedback;
+  - review audio: 90-bar waveform, a seek that triggers a mid-file `Range` request, keyboard seek, approve with a note;
+  - live arrival with the badge;
+  - ping link → item, question answered;
+  - chips and snooze;
+  - settings;
+  - approve while the agent is still busy;
+  - Codex approved from the phone (runs once, output shown);
+  - the phone card and list;
+  - tap-to-seek on the phone.
+- **Live, against the real CloudCLI, driven through the app in Chrome:**
+  - A Claude prompt appeared without a reload; Allow once ran the command 1.1 s after the prompt showed.
+  - A Claude `request_review` with a real mp3: no extra prompt, waveform, seek to the middle, approved mid-turn and delivered
+    when the turn ended.
+  - Codex `git push` approved from the phone layout: the hub pushed once to a local bare remote, and Codex got the output.
+  - No-sleep on: `pmset -g assertions` shows `caffeinate` "asserting on behalf of" hub-helper's pid. Off: gone.
+
+**Waiting on you:**
+
+1. **`tailscale serve --bg 3100`** (D5). It changes your Tailscale config, so it's yours to run or approve. hub-helper's `.env`
+   already has `HUB_OWNER_TAILSCALE_LOGIN` and `HUB_PUBLIC_URL` for this Mac. Then a check that serve sends the login header as
+   expected.
+2. **The manual check on a real iPhone over Tailscale:** open a review, play and seek the mp3.
+3. **Optional `npm run service:install`** (D8, writes `~/Library/LaunchAgents/com.agent-hub.hub-helper.plist`).
+4. **The M2 done-check:** with the Mac idle past its sleep timer and the screen locked, a phone approval still lands. Run it after 1–3.

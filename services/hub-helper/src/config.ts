@@ -28,6 +28,8 @@ const schema = z.object({
   HUB_ALLOWED_ORIGINS: z.string().optional(),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
   TELEGRAM_CHAT_ID: z.string().optional(),
+  /** The built hub-ui. Defaults to this checkout's `apps/hub-ui/out`. */
+  HUB_UI_DIR: z.string().optional().transform((value) => (value ? expandHome(value) : undefined)),
 });
 
 export type HubConfig = {
@@ -42,6 +44,7 @@ export type HubConfig = {
   /** Origins allowed to make mutating requests and open the event socket. */
   allowedOrigins: string[];
   telegram: { botToken: string; chatId: string } | null;
+  uiDir: string;
 };
 
 /**
@@ -75,6 +78,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, envFile = path.
     telegram: value.TELEGRAM_BOT_TOKEN && value.TELEGRAM_CHAT_ID
       ? { botToken: value.TELEGRAM_BOT_TOKEN, chatId: value.TELEGRAM_CHAT_ID }
       : null,
+    uiDir: value.HUB_UI_DIR ?? path.resolve(PACKAGE_DIR, '..', '..', 'apps', 'hub-ui', 'out'),
   };
 }
 

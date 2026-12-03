@@ -16,9 +16,14 @@
     "codex:status": "node --import tsx src/codex-config.ts status",
     "codex:register": "node --import tsx src/codex-config.ts register",
     "codex:unregister": "node --import tsx src/codex-config.ts unregister",
-    "telegram:chat-id": "node --import tsx src/telegram-chat-id.ts"
+    "telegram:chat-id": "node --import tsx src/telegram-chat-id.ts",
+    "service:status": "node --import tsx src/service.ts status",
+    "service:install": "node --import tsx src/service.ts install",
+    "service:uninstall": "node --import tsx src/service.ts uninstall",
+    "service:print": "node --import tsx src/service.ts print"
   },
   "dependencies": {
+    "@fastify/static": "^11.0.0",
     "@fastify/websocket": "^11.3.8",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^18.0.10",

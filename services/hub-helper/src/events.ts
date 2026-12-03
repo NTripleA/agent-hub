@@ -1,11 +1,9 @@
 import { EventEmitter } from 'node:events';
 
-/** What changed, for `/api/events` subscribers. Payloads are ids only; clients refetch. */
-export type HubChange =
-  | { type: 'approval.changed'; id: string; status: string }
-  | { type: 'inbox.changed'; id: string; openCount: number }
-  | { type: 'card.changed'; id: string }
-  | { type: 'thread.changed'; id: string };
+import type { HubChange as WireChange } from './contract.js';
+
+/** What changed, for `/api/events` subscribers (contract.ts). Payloads are ids only; clients refetch. */
+export type HubChange = Exclude<WireChange, { type: 'hello' }>;
 
 /** In-process broadcast of hub state changes. */
 export class HubEvents extends EventEmitter {

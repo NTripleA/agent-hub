@@ -23,6 +23,7 @@ import type { HubEvents } from '../events.js';
 import type { Logger } from '../log.js';
 import type { Notifier } from '../telegram.js';
 import { actionHash, summarizeAction } from './action.js';
+import { hubSendOptions } from '../session-options.js';
 import { parseApprovable, runApprovable, type ApprovableAction, type ApprovableResult } from './approvable.js';
 
 export type ApprovalStatus = 'live' | 'interrupting' | 'waiting' | 'resuming' | 'done' | 'rejected' | 'expired' | 'cancelled';
@@ -291,6 +292,7 @@ export class ApprovalService {
         await this.deliverActionResult(approval);
       }
     }
+    await this.deliverOutbox([sessionId]);
   }
 
   // ── timers ───────────────────────────────────────────────────────────────
@@ -325,6 +327,13 @@ export class ApprovalService {
     }
     for (const approval of this.all("SELECT * FROM approvals WHERE status = 'resuming' AND source = 'agent_request' AND result_json IS NOT NULL")) {
       await this.deliverActionResult(approval);
+    }
+    const waiting = this.deps.db.prepare('SELECT DISTINCT cloudcli_session_id AS id FROM inbox_items WHERE outbox_message IS NOT NULL AND outbox_sent_at IS NULL')
+      .all() as Array<{ id: string }>;
+    if (waiting.length > 0) {
+      // Never send into a running turn: CloudCLI would refuse it, or stop background work.
+      const running = new Set((await this.deps.rest.running()).map((session) => session.sessionId));
+      await this.deliverOutbox(waiting.map((row) => row.id).filter((id) => !running.has(id)));
     }
     const reopened = this.deps.db.prepare("UPDATE inbox_items SET status = 'open', snoozed_until = NULL WHERE status = 'snoozed' AND snoozed_until <= ?")
       .run(iso(now));
@@ -410,16 +419,18 @@ export class ApprovalService {
   }
 
   /** "Approve and continue" from the inbox, for every kind of item. */
-  async approve(inboxId: string, feedback: string | null, via: Via): Promise<void> {
+  async approve(inboxId: string, feedback: string | null, via: Via): Promise<{ queued: boolean }> {
     const item = this.inboxItem(inboxId);
+    if (item.kind === 'question') {
+      throw new ConflictError('a question needs an answer, not an approval');
+    }
     if (item.kind !== 'approval' || !item.approval_id) {
-      await this.resumeWith(item, `Approved by you.${feedback ? ` ${feedback}` : ''} Continue.`, 'approved', feedback);
-      return;
+      return this.resumeWith(item, `Approved by you.${feedback ? ` ${feedback}` : ''} Continue.`, 'approved', feedback);
     }
     const approval = this.get(item.approval_id);
     if (approval.status === 'live') {
       this.answerLive(approval.id, true, null, via);
-      return;
+      return { queued: false };
     }
     if (approval.status !== 'waiting') {
       throw new ConflictError(`approval is ${approval.status}`);
@@ -443,7 +454,7 @@ export class ApprovalService {
       }
       this.resolveInbox(approval.id, 'approved', feedback);
       this.publish(this.mustGet(approval.id));
-      return;
+      return { queued: false };
     }
 
     // Codex: run the approved command once, then report its output to the same session.
@@ -453,19 +464,22 @@ export class ApprovalService {
     this.run('UPDATE approvals SET result_json = ? WHERE id = ?', JSON.stringify(result), approval.id);
     this.resolveInbox(approval.id, 'approved', feedback);
     await this.deliverActionResult(this.mustGet(approval.id));
+    return { queued: this.mustGet(approval.id).status === 'resuming' };
   }
 
   /** "Send back with feedback": nothing is approved; the same session gets your feedback. */
-  async sendBack(inboxId: string, feedback: string, via: Via): Promise<void> {
+  async sendBack(inboxId: string, feedback: string, via: Via): Promise<{ queued: boolean }> {
     const item = this.inboxItem(inboxId);
+    if (item.kind === 'question') {
+      return this.resumeWith(item, `The user answered: ${feedback}`, 'sent_back', feedback);
+    }
     if (item.kind !== 'approval' || !item.approval_id) {
-      await this.resumeWith(item, `Not approved yet. Feedback from the user: ${feedback}`, 'sent_back', feedback);
-      return;
+      return this.resumeWith(item, `Not approved yet. Feedback from the user: ${feedback}`, 'sent_back', feedback);
     }
     const approval = this.get(item.approval_id);
     if (approval.status === 'live') {
       this.answerLive(approval.id, false, feedback, via);
-      return;
+      return { queued: false };
     }
     if (approval.status !== 'waiting') {
       throw new ConflictError(`approval is ${approval.status}`);
@@ -477,6 +491,7 @@ export class ApprovalService {
       throw new ConflictError(`could not reach the session: ${(error as Error).message}`);
     }
     this.finish(approval, 'rejected', { decision: 'deny', decided_via: via, feedback });
+    return { queued: false };
   }
 
   snooze(inboxId: string, until: number): void {
@@ -506,21 +521,58 @@ export class ApprovalService {
     this.finish(approval, 'done', {});
   }
 
-  private async resumeWith(item: InboxRow, message: string, resolution: 'approved' | 'sent_back', feedback: string | null): Promise<void> {
+  /**
+   * Resolves a review or question and sends your decision to the same session.
+   * If the agent is still finishing its turn (CloudCLI answers RUN_IN_PROGRESS),
+   * the decision is kept in the item's outbox and delivered when the turn ends
+   * (onComplete, or the sweep as a backstop). Returns whether it waits.
+   */
+  private async resumeWith(item: InboxRow, message: string, resolution: 'approved' | 'sent_back', feedback: string | null): Promise<{ queued: boolean }> {
     if (item.status === 'resolved') {
       throw new ConflictError('item is already resolved');
     }
     if (!item.cloudcli_session_id) {
       throw new ConflictError('this item has no session to continue');
     }
+    let queued = false;
     try {
-      await this.deps.channel.sendMessage(item.cloudcli_session_id, message, { enforcePermissionMode: true });
+      await this.deps.channel.sendMessage(item.cloudcli_session_id, message, this.sendOptionsFor(item.cloudcli_session_id));
     } catch (error) {
-      throw new ConflictError(`could not reach the session: ${(error as Error).message}`);
+      if ((error as { code?: string }).code !== 'RUN_IN_PROGRESS') {
+        throw new ConflictError(`could not reach the session: ${(error as Error).message}`);
+      }
+      queued = true;
     }
-    this.run("UPDATE inbox_items SET status = 'resolved', resolution = ?, feedback = ?, resolved_at = ? WHERE id = ?",
-      resolution, feedback, iso(this.clock()), item.id);
+    const now = iso(this.clock());
+    this.run(`UPDATE inbox_items SET status = 'resolved', resolution = ?, feedback = ?, resolved_at = ?, outbox_message = ?, outbox_sent_at = ?
+        WHERE id = ?`, resolution, feedback, now, message, queued ? null : now, item.id);
     this.deps.events.publish({ type: 'inbox.changed', id: item.id, openCount: this.openCount() });
+    return { queued };
+  }
+
+  private sendOptionsFor(cloudcliSessionId: string): Record<string, unknown> {
+    const threadSession = this.threadSession(cloudcliSessionId);
+    return threadSession ? hubSendOptions(threadSession.agent, threadSession.permission_mode) : { enforcePermissionMode: true };
+  }
+
+  /** Sends decisions that waited for a turn to end. Only to sessions that aren't running (`idle` lists them). */
+  private async deliverOutbox(sessionIds: string[] | null): Promise<void> {
+    const pending = this.deps.db.prepare(`SELECT id, cloudcli_session_id, outbox_message FROM inbox_items
+        WHERE outbox_message IS NOT NULL AND outbox_sent_at IS NULL ORDER BY resolved_at`).all() as
+      Array<{ id: string; cloudcli_session_id: string; outbox_message: string }>;
+    for (const item of pending) {
+      if (sessionIds && !sessionIds.includes(item.cloudcli_session_id)) {
+        continue;
+      }
+      try {
+        await this.deps.channel.sendMessage(item.cloudcli_session_id, item.outbox_message, this.sendOptionsFor(item.cloudcli_session_id));
+      } catch (error) {
+        this.deps.log.info('decision still waits for the session', { itemId: item.id, error: (error as Error).message });
+        continue;
+      }
+      this.run('UPDATE inbox_items SET outbox_sent_at = ? WHERE id = ?', iso(this.clock()), item.id);
+      this.deps.events.publish({ type: 'inbox.changed', id: item.id, openCount: this.openCount() });
+    }
   }
 
   /** The session's own mode, re-asserted (BUILD-PLAN.md section 1: always enforcePermissionMode). */
@@ -536,7 +588,7 @@ export class ApprovalService {
         permissionMode = null;
       }
     }
-    return { permissionMode: permissionMode ?? 'default', enforcePermissionMode: true };
+    return hubSendOptions(approval.agent, permissionMode);
   }
 
   private finish(approval: ApprovalRow, status: ApprovalStatus,

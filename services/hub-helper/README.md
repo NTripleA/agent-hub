@@ -3,13 +3,17 @@
 Agent Hub's local service. It owns the state CloudCLI doesn't have and talks to CloudCLI for everything else.
 See `../../BUILD-PLAN.md` for the design.
 
-As of M1 it does:
+As of M2 it does:
 
 - the approval flow: live prompts, the timed interrupt, approve and continue the same session, one-time grants;
 - Codex approvals: allowlisted commands only, run by the hub;
 - the hub tool server (`/mcp`);
-- media with HTTP `Range`;
-- Telegram pings.
+- media with HTTP `Range`, and waveform peaks (`ffmpeg`, cached in `~/.agent-hub/peaks`);
+- Telegram pings;
+- serves the app (`apps/hub-ui`, built to `apps/hub-ui/out`) on the same origin as the API;
+- the no-sleep setting (`caffeinate -i` while it runs);
+- decisions on reviews and questions are kept until the agent's current turn ends, then delivered (CloudCLI refuses messages
+  mid-turn).
 
 ## Requirements
 
@@ -26,8 +30,24 @@ As of M1 it does:
 cp .env.example .env        # then set CLOUDCLI_ENV_PATH to CloudCLI's .env
 npm install
 npm test
+(cd ../../apps/hub-ui && npm install && npm run build)   # the app it serves
 npm start                   # http://127.0.0.1:3100
 ```
+
+Without a build, `/` says the UI isn't built yet; the API works either way. A rebuild needs no restart: files are read from
+`apps/hub-ui/out` on each request.
+
+### As a service (optional, D8)
+
+```
+npm run service:print       # show the launchd plist without installing
+npm run service:install     # ~/Library/LaunchAgents/com.agent-hub.hub-helper.plist, starts now and at login
+npm run service:status
+npm run service:uninstall
+```
+
+It restarts hub-helper after a crash (not after a clean stop), and sets `HUB_SERVICE=1`, which turns the no-sleep setting on by
+default. Stop a hub-helper started by hand first: install refuses while port 3100 is taken.
 
 **Startup self-test.** hub-helper reads CloudCLI's `.env` and signing secret (read-only), creates a token, and calls `GET /api/auth/user`.
 If any step fails it exits with the step named:
@@ -46,7 +66,12 @@ If any step fails it exits with the step named:
 - **Loopback only** (`HUB_HOST` refuses anything else).
   - The phone reaches it through `tailscale serve` (tailnet-only HTTPS), and only the login in `HUB_OWNER_TAILSCALE_LOGIN` is accepted
     there.
+  - Only a direct request to `127.0.0.1`/`localhost` counts as the desktop. Anything that looks proxied (another `Host`,
+    `X-Forwarded-*`, any `Tailscale-*` header) must carry the owner's login, so a tailnet device with no user identity can't pass
+    as the desktop.
   - Never use `tailscale funnel`.
+- **No framing.** Every response sends `X-Frame-Options: DENY` and `frame-ancestors 'none'`, so no page can overlay the approve
+  buttons.
 - **No CORS.**
   - Mutations need `X-Hub: 1` and an allowed `Origin`, and the event socket checks `Origin`.
   - So a website open in your browser can't approve anything.
@@ -73,6 +98,17 @@ If any step fails it exits with the step named:
   npm run codex:unregister    # removes exactly that block
   ```
 
+## Phone access (D5)
+
+```
+tailscale serve --bg 3100          # https://<this-mac>.<tailnet>.ts.net → http://127.0.0.1:3100, tailnet only
+tailscale serve status
+tailscale serve --https=443 off    # to stop
+```
+
+Then in `.env`: `HUB_OWNER_TAILSCALE_LOGIN` (your login, as `tailscale status --json` shows it) and `HUB_PUBLIC_URL` (the
+`https://…ts.net` address; it's also the allowed origin and the link in pings). Restart hub-helper. Never `tailscale funnel`.
+
 ## Telegram (optional)
 
 1. Create a bot with @BotFather and put `TELEGRAM_BOT_TOKEN` in `.env`.
@@ -90,4 +126,10 @@ Pings carry a title, what's needed and a tailnet link. They never contain comman
 | `src/cloudcli/` | credentials (D3), REST and socket clients |
 | `src/mcp.ts` | hub tools |
 | `src/media.ts` | Range-capable media |
-| `src/http.ts` | API and guards |
+| `src/peaks.ts` | waveform peaks |
+| `src/inbox.ts` | inbox reads for the UI |
+| `src/contract.ts` | API response types, shared with hub-ui |
+| `src/keep-awake.ts` | the no-sleep setting |
+| `src/service.ts` | launchd install |
+| `src/http.ts` | API, guards, and serving the app |
+| `test/e2e-server.ts` | the real HTTP server with a fake CloudCLI, for hub-ui's browser tests |
