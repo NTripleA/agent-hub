@@ -945,5 +945,9 @@ through that address:
    and its folder removed.
    - Note: the iPhone first showed "server not found" because it wasn't in this tailnet, then "server stopped responding" while the
      Mac's Tailscale was restarting.
-3. **Optional `npm run service:install`** (D8, writes `~/Library/LaunchAgents/com.agent-hub.hub-helper.plist`).
+3. ~~Optional `npm run service:install`~~ Done 2026-12-04 (D8): `service:status` reports `loaded: running`, and hub-helper is
+   reachable on loopback and through the tailnet.
+   - Keep-awake was saved as off by an earlier test, and the saved value outranks the service default, so it was turned back on in
+     Settings. `pmset -g assertions` then showed caffeinate asserting on behalf of the service's pid.
+   - A `kill -9` of hub-helper was restarted by launchd in about 2 s, and keep-awake came back with the new pid.
 4. **The M2 done-check:** with the Mac idle past its sleep timer and the screen locked, a phone approval still lands. Run it after 1–3.
