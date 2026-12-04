@@ -939,6 +939,11 @@ through that address:
 **Waiting on you:**
 
 1. ~~`tailscale serve --bg 3100`~~ Done (see above). To undo: `tailscale serve --https=443 off`.
-2. **The manual check on a real iPhone over Tailscale:** open a review, play and seek the mp3.
+2. ~~The manual check on a real iPhone over Tailscale~~ Done 2026-12-04. The iPhone joined the tailnet. A
+   Claude `request_review` with a 40 s mp3 sent a Telegram ping. From Safari on the phone, the waveform showed and the mp3 played and
+   seeked. "Looks good" resolved the item, and the decision was sent to the session the same second. The test project was archived
+   and its folder removed.
+   - Note: the iPhone first showed "server not found" because it wasn't in this tailnet, then "server stopped responding" while the
+     Mac's Tailscale was restarting.
 3. **Optional `npm run service:install`** (D8, writes `~/Library/LaunchAgents/com.agent-hub.hub-helper.plist`).
 4. **The M2 done-check:** with the Mac idle past its sleep timer and the screen locked, a phone approval still lands. Run it after 1–3.
