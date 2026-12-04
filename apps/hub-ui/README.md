@@ -3,13 +3,18 @@
 Agent Hub's web app. A static Next.js export that hub-helper serves on its own origin (BUILD-PLAN.md section 1, "Hosting the UI").
 It only talks to hub-helper, never to CloudCLI.
 
-As of M2:
+As of M3:
 
 - **Inbox** (designs `Inbox`, `InboxPhone`): approvals with the exact input, reviews with an audio player (waveform, seeking by
   `Range`), questions. Approve, send back with feedback, snooze. Live updates over `/api/events`.
 - **Phone layout** below 900 px: the selected item as a card, the rest under "Also waiting".
 - **Settings** (M2 part): approval timeout, the no-sleep setting, a Telegram test ping, CloudCLI connection.
-- Dot, Chats, Board and Usage are placeholders until M3–M5.
+- **Chats** (design `Chats`, M3): sessions grouped by folder with search; a chat's history (text, thinking, tool calls with
+  their output, approvals and handoffs as markers), live events of the running turn, Stop; the composer with attachments,
+  token meter, clear context, schedule, the agent and model picker, and Tab to change modes; switching agent through a
+  handoff summary you can edit. The open chat is in the URL (`/chats/?chat=<session id>`). Phone: the list, then one chat.
+- **Settings**: also the folders Chats imports from.
+- Dot, Board and Usage are placeholders until M4–M5.
 
 ## Develop
 

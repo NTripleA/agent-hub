@@ -8,7 +8,7 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import type { HubChange } from '@contract';
+import type { ChatMessage, ClientFrame, HubChange } from '@contract';
 
 type Listener = (change: HubChange | { type: 'reconnected' }) => void;
 
@@ -17,6 +17,8 @@ type HubEventsValue = {
   /** null until the first message. */
   openCount: number | null;
   subscribe: (listener: Listener) => () => void;
+  /** Asks for live events of these sessions until the returned function is called. */
+  watch: (sessionIds: string[]) => () => void;
 };
 
 const HubEventsContext = createContext<HubEventsValue | null>(null);
@@ -34,6 +36,18 @@ export function HubEventsProvider({ children }: { children: ReactNode }) {
   const [connected, setConnected] = useState(true);
   const [openCount, setOpenCount] = useState<number | null>(null);
   const listeners = useRef(new Set<Listener>());
+  const socketRef = useRef<WebSocket | null>(null);
+  // Every watcher's sessions; the socket is told the union whenever it changes or reconnects.
+  const watchers = useRef(new Map<number, string[]>());
+  const watcherSeq = useRef(0);
+
+  const sendWatch = useCallback(() => {
+    const socket = socketRef.current;
+    if (socket?.readyState === WebSocket.OPEN) {
+      const frame: ClientFrame = { type: 'watch', sessionIds: [...new Set([...watchers.current.values()].flat())] };
+      socket.send(JSON.stringify(frame));
+    }
+  }, []);
 
   useEffect(() => {
     let socket: WebSocket | null = null;
@@ -50,9 +64,11 @@ export function HubEventsProvider({ children }: { children: ReactNode }) {
 
     const connect = () => {
       socket = new WebSocket(eventsUrl());
+      socketRef.current = socket;
       socket.onopen = () => {
         delay = 1000;
         setConnected(true);
+        sendWatch();
         if (everConnected) {
           emit({ type: 'reconnected' });
         }
@@ -100,8 +116,20 @@ export function HubEventsProvider({ children }: { children: ReactNode }) {
         clearTimeout(retry);
       }
       socket?.close();
+      socketRef.current = null;
     };
-  }, []);
+  }, [sendWatch]);
+
+  const watch = useCallback((sessionIds: string[]) => {
+    watcherSeq.current += 1;
+    const id = watcherSeq.current;
+    watchers.current.set(id, sessionIds);
+    sendWatch();
+    return () => {
+      watchers.current.delete(id);
+      sendWatch();
+    };
+  }, [sendWatch]);
 
   // Stable across renders: a new identity would re-run every subscriber's effect and drop its pending refetch.
   const subscribe = useCallback((listener: Listener) => {
@@ -111,7 +139,7 @@ export function HubEventsProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const value = useMemo<HubEventsValue>(() => ({ connected, openCount, subscribe }), [connected, openCount, subscribe]);
+  const value = useMemo<HubEventsValue>(() => ({ connected, openCount, subscribe, watch }), [connected, openCount, subscribe, watch]);
 
   return <HubEventsContext.Provider value={value}>{children}</HubEventsContext.Provider>;
 }
@@ -124,17 +152,24 @@ export function useHubEvents(): HubEventsValue {
   return value;
 }
 
-/** Calls `onChange` (debounced) whenever hub state changes or the socket reconnects. */
-export function useHubRefresh(onChange: () => void, delayMs = 120): void {
+type ChangeType = HubChange['type'] | 'reconnected';
+
+/**
+ * Calls `onChange` (debounced) whenever hub state changes or the socket reconnects. Live chat events never count:
+ * they come several a second during a run. `only` narrows it to some change types.
+ */
+export function useHubRefresh(onChange: () => void, delayMs = 120, only?: ChangeType[]): void {
   const { subscribe } = useHubEvents();
   const latest = useRef(onChange);
+  const filter = only?.join(',') ?? '';
   useEffect(() => {
     latest.current = onChange;
   });
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
+    const allowed = filter ? new Set(filter.split(',')) : null;
     const off = subscribe((change) => {
-      if (change.type === 'hello') {
+      if (change.type === 'hello' || change.type === 'session.event' || (allowed && !allowed.has(change.type))) {
         return;
       }
       if (timer) {
@@ -148,5 +183,31 @@ export function useHubRefresh(onChange: () => void, delayMs = 120): void {
         clearTimeout(timer);
       }
     };
-  }, [subscribe, delayMs]);
+  }, [subscribe, delayMs, filter]);
+}
+
+/** Live events of these sessions (BUILD-PLAN.md M3: the thread view). Includes what the current run already did. */
+export function useSessionEvents(sessionIds: string[], onEvent: (sessionId: string, event: ChatMessage) => void): void {
+  const { subscribe, watch } = useHubEvents();
+  const latest = useRef(onEvent);
+  const key = sessionIds.join(',');
+  useEffect(() => {
+    latest.current = onEvent;
+  });
+  useEffect(() => {
+    if (!key) {
+      return undefined;
+    }
+    const ids = new Set(key.split(','));
+    const off = subscribe((change) => {
+      if (change.type === 'session.event' && ids.has(change.sessionId)) {
+        latest.current(change.sessionId, change.event);
+      }
+    });
+    const unwatch = watch([...ids]);
+    return () => {
+      unwatch();
+      off();
+    };
+  }, [key, subscribe, watch]);
 }

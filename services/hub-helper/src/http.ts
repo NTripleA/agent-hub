@@ -12,6 +12,7 @@
  */
 import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import fastifyStatic from '@fastify/static';
@@ -22,7 +23,10 @@ import { z } from 'zod';
 import { NotApprovableError } from './approvals/approvable.js';
 import { ConflictError, NotFoundError, type ApprovalService, type Via } from './approvals/service.js';
 import type { HubConfig } from './config.js';
-import type { HubChange, KeepAwakeState, SettingsResponse } from './contract.js';
+import { CHAT_IMPORT_ROOTS_KEY, ChatConflict, type ChatService } from './chats.js';
+import type { ClientFrame, HubChange, KeepAwakeState, SettingsResponse } from './contract.js';
+import type { HandoffService } from './handoffs.js';
+import type { LiveSessions } from './live.js';
 import { getSetting, setSetting, type Db } from './db.js';
 import type { HubEvents } from './events.js';
 import { CATEGORIES, inboxDetail, listInbox } from './inbox.js';
@@ -51,7 +55,16 @@ export type HttpDeps = {
   telegram?: { configured: boolean; test(): Promise<{ sent: boolean; error: string | null }> };
   /** The built hub-ui (`apps/hub-ui/out`); null serves a "not built" page. */
   uiDir?: string | null;
+  chats?: ChatService;
+  handoffs?: HandoffService;
+  live?: LiveSessions;
+  /** Subscribes hub-helper's CloudCLI socket to these sessions, so a watched run's events arrive. */
+  watchSessions?: (sessionIds: string[]) => void;
 };
+
+/** Largest chat attachment, as CloudCLI's own upload limit. */
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_WATCHED_SESSIONS = 20;
 
 const OFF_STATE: KeepAwakeState = { enabled: false, active: false, problem: 'not available' };
 
@@ -118,6 +131,9 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
     if (error instanceof z.ZodError) {
       return send(400, 'INVALID_INPUT', error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; '));
     }
+    if (error instanceof ChatConflict) {
+      return send(409, error.code, error.message);
+    }
     if (error instanceof ConflictError) {
       return send(409, 'CONFLICT', error.message);
     }
@@ -129,7 +145,15 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
     }
     const status = (error as { statusCode?: number }).statusCode;
     if (status && status < 500) {
-      return send(status, 'BAD_REQUEST', (error as Error).message);
+      return send(status, status === 413 ? 'TOO_LARGE' : 'BAD_REQUEST', (error as Error).message);
+    }
+    // CloudCLI said no (a 4xx from its API): pass its reason on rather than a bare 500.
+    const upstream = (error as { name?: string; status?: number }).name === 'CloudCliError' ? (error as { status: number }).status : 0;
+    if (upstream >= 400 && upstream < 500) {
+      return send(409, 'CLOUDCLI_REFUSED', (error as Error).message);
+    }
+    if (upstream === 0 && (error as { name?: string }).name === 'CloudCliError') {
+      return send(502, 'CLOUDCLI_UNREACHABLE', (error as Error).message);
     }
     deps.log.error('request failed', { error });
     return send(500, 'INTERNAL', 'internal error');
@@ -152,6 +176,7 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
     approvalTimeoutMinutesMax: deps.maxApprovalTimeoutMinutes,
     keepAwake: deps.keepAwake?.state() ?? OFF_STATE,
     telegram: { configured: deps.telegram?.configured ?? false },
+    chatImportRoots: getSetting<string[]>(deps.db, CHAT_IMPORT_ROOTS_KEY, []),
   });
 
   app.get('/api/settings', async () => settings());
@@ -161,7 +186,31 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
       approvalTimeoutMinutes: z.number().int().min(1).max(deps.maxApprovalTimeoutMinutes,
         `must be at most ${deps.maxApprovalTimeoutMinutes} (CloudCLI's own timeout minus 30 minutes)`).optional(),
       keepAwake: z.boolean().optional(),
+      chatImportRoots: z.array(z.string().min(1).max(1024)).max(50).optional(),
     }).strict().parse(request.body);
+    if (body.chatImportRoots !== undefined) {
+      const roots: string[] = [];
+      for (const root of body.chatImportRoots) {
+        const expanded = root.trim().replace(/^~(?=$|\/)/, os.homedir());
+        if (!path.isAbsolute(expanded)) {
+          throw Object.assign(new Error(`${root}: use a full path, like ~/Projects`), { statusCode: 400 });
+        }
+        let real: string;
+        try {
+          real = fs.realpathSync(expanded);
+        } catch {
+          throw Object.assign(new Error(`${root}: no such folder`), { statusCode: 400 });
+        }
+        if (!fs.statSync(real).isDirectory()) {
+          throw Object.assign(new Error(`${root}: not a folder`), { statusCode: 400 });
+        }
+        if (!roots.includes(real)) {
+          roots.push(real);
+        }
+      }
+      setSetting(deps.db, CHAT_IMPORT_ROOTS_KEY, roots);
+      deps.events.publish({ type: 'chats.changed' });
+    }
     if (body.approvalTimeoutMinutes !== undefined) {
       setSetting(deps.db, APPROVAL_TIMEOUT_KEY, body.approvalTimeoutMinutes);
     }
@@ -242,6 +291,8 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
     return deps.threads.start(body);
   });
 
+  registerChatRoutes(app, deps);
+
   const serveMedia = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id: mediaId } = id.parse(request.params);
     const header = (name: string) => {
@@ -290,14 +341,48 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
   app.delete('/mcp', async (_request, reply) => reply.code(405).header('allow', 'POST').send());
 
   app.get('/api/events', { websocket: true }, (socket) => {
-    const off = deps.events.onChange((change) => {
+    const sendChange = (change: HubChange) => {
       if (socket.readyState === socket.OPEN) {
         socket.send(JSON.stringify(change));
       }
+    };
+    const off = deps.events.onChange(sendChange);
+    // Live events only for the chats this browser has open (`{type:'watch', sessionIds}`), never for everything.
+    let watched = new Set<string>();
+    const offLive = deps.live?.onSessionEvent((sessionId, event) => {
+      if (watched.has(sessionId)) {
+        sendChange({ type: 'session.event', sessionId, event });
+      }
     });
-    const hello: HubChange = { type: 'hello', openCount: deps.approvals.openCount() };
-    socket.send(JSON.stringify(hello));
-    socket.on('close', off);
+    socket.on('message', (raw: Buffer) => {
+      let frame: ClientFrame;
+      try {
+        frame = JSON.parse(raw.toString()) as ClientFrame;
+      } catch {
+        return;
+      }
+      if (frame?.type !== 'watch' || !Array.isArray(frame.sessionIds)) {
+        return;
+      }
+      const next = new Set(frame.sessionIds.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length < 200)
+        .slice(0, MAX_WATCHED_SESSIONS));
+      const added = [...next].filter((id) => !watched.has(id));
+      watched = next;
+      if (added.length > 0) {
+        deps.watchSessions?.(added);
+        // What this run already did, so a chat opened mid-run isn't missing its start.
+        for (const sessionId of added) {
+          for (const event of deps.live?.replay(sessionId) ?? []) {
+            sendChange({ type: 'session.event', sessionId, event });
+          }
+        }
+      }
+    });
+    sendChange({ type: 'hello', openCount: deps.approvals.openCount() });
+    socket.on('close', () => {
+      off();
+      offLive?.();
+    });
   });
 
   // Ping links are /inbox/<id>; the static app reads the item from the query string.
@@ -311,6 +396,110 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
 }
 
 
+
+/** Chats (BUILD-PLAN.md section 3, Chats and Handoff). Keyed by CloudCLI session id: a chat becomes a thread lazily. */
+function registerChatRoutes(app: FastifyInstance, deps: HttpDeps): void {
+  const chats = () => {
+    if (!deps.chats || !deps.handoffs) {
+      throw Object.assign(new Error('chats are not available here'), { statusCode: 404 });
+    }
+    return { chats: deps.chats, handoffs: deps.handoffs };
+  };
+  const session = z.object({ sessionId: z.string().min(1).max(200) });
+  const handoffId = z.object({ id: z.string().min(1).max(200) });
+  const agent = z.enum(['claude', 'codex']);
+  const selection = z.object({ model: z.string().max(200).nullable(), effort: z.string().max(50).nullable(), permissionMode: z.string().min(1).max(50) });
+  const attachment = z.object({ path: z.string().min(1).max(2048), name: z.string().max(300), mimeType: z.string().max(200), size: z.number().int().min(0) });
+
+  app.get('/api/chats', async (request) => {
+    const { q } = z.object({ q: z.string().max(200).default('') }).parse(request.query);
+    return chats().chats.list(q);
+  });
+
+  app.get('/api/chats/catalog', async () => chats().chats.catalog());
+
+  app.post('/api/chats', async (request) => {
+    const body = z.object({
+      folder: z.string().min(1).max(2048).nullable(),
+      agent,
+      model: z.string().max(200).optional(),
+      effort: z.string().max(50).optional(),
+      permissionMode: z.string().max(50).optional(),
+      message: z.string().trim().min(1).max(100_000),
+      attachments: z.array(attachment).max(10).default([]),
+    }).parse(request.body);
+    const folder = body.folder === null ? null : body.folder.replace(/^~(?=$|\/)/, os.homedir());
+    return chats().chats.start({ ...body, folder });
+  });
+
+  app.get('/api/chats/:sessionId', async (request) => chats().chats.view(session.parse(request.params).sessionId));
+
+  app.get('/api/chats/:sessionId/messages', async (request) => {
+    const { sessionId } = session.parse(request.params);
+    const { limit, offset } = z.object({ limit: z.coerce.number().int().min(1).max(200).default(60), offset: z.coerce.number().int().min(0).default(0) })
+      .parse(request.query);
+    return chats().chats.history(sessionId, limit, offset);
+  });
+
+  app.post('/api/chats/:sessionId/messages', async (request) => {
+    const { sessionId } = session.parse(request.params);
+    const body = z.object({
+      content: z.string().max(100_000),
+      attachments: z.array(attachment).max(10).default([]),
+      force: z.boolean().default(false),
+      selection: selection.optional(),
+    }).refine((value) => value.content.trim().length > 0 || value.attachments.length > 0, 'write a message or attach a file').parse(request.body);
+    return chats().chats.send(sessionId, body);
+  });
+
+  app.post('/api/chats/:sessionId/stop', async (request) => chats().chats.stop(session.parse(request.params).sessionId));
+
+  app.put('/api/chats/:sessionId/selection', async (request) => {
+    const { sessionId } = session.parse(request.params);
+    return chats().chats.setSelection(sessionId, selection.parse(request.body));
+  });
+
+  app.post('/api/chats/:sessionId/clear-context', async (request) => chats().chats.clearContext(session.parse(request.params).sessionId));
+
+  app.post('/api/chats/:sessionId/scheduled', async (request) => {
+    const { sessionId } = session.parse(request.params);
+    const body = z.object({ content: z.string().trim().min(1).max(100_000), at: z.iso.datetime({ offset: true }) }).parse(request.body);
+    return chats().chats.schedule(sessionId, body);
+  });
+
+  app.delete('/api/chats/scheduled/:id', async (request) => chats().chats.cancelScheduled(handoffId.parse(request.params).id));
+
+  app.post('/api/chats/:sessionId/handoffs', async (request) => {
+    const { sessionId } = session.parse(request.params);
+    const body = z.object({ toAgent: agent }).and(selection).parse(request.body);
+    return chats().handoffs.start(sessionId, body);
+  });
+
+  app.put('/api/handoffs/:id', async (request) => {
+    const { id } = handoffId.parse(request.params);
+    const { summary } = z.object({ summary: z.string().trim().min(1).max(50_000) }).parse(request.body);
+    return chats().handoffs.edit(id, summary);
+  });
+
+  app.post('/api/handoffs/:id/send', async (request) => chats().handoffs.send(handoffId.parse(request.params).id));
+
+  app.post('/api/handoffs/:id/discard', async (request) => chats().handoffs.discard(handoffId.parse(request.params).id));
+
+  // A file for the composer, sent as the raw body (no multipart parser needed); CloudCLI stores it.
+  app.register(async (scope) => {
+    scope.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: MAX_ATTACHMENT_BYTES },
+      (_request, body, done) => done(null, body));
+    scope.post('/api/attachments', async (request) => {
+      const name = decodeURIComponent(String(request.headers['x-file-name'] ?? 'file'));
+      const mimeType = String(request.headers['x-file-type'] ?? 'application/octet-stream').slice(0, 200);
+      const bytes = request.body as Buffer;
+      if (!Buffer.isBuffer(bytes) || bytes.length === 0) {
+        throw Object.assign(new Error('send the file as the request body (application/octet-stream)'), { statusCode: 400 });
+      }
+      return chats().chats.upload(name, mimeType, bytes);
+    });
+  });
+}
 
 /**
  * Serves the static hub-ui build (BUILD-PLAN.md section 1, "Hosting the UI"):

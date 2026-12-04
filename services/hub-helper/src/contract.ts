@@ -101,6 +101,8 @@ export type KeepAwakeState = { enabled: boolean; active: boolean; problem: strin
 
 export type SettingsResponse = {
   approvalTimeoutMinutes: number;
+  /** Chats lists sessions from these folders and below; empty means every folder CloudCLI knows. */
+  chatImportRoots: string[];
   approvalTimeoutMinutesMax: number;
   keepAwake: KeepAwakeState;
   telegram: { configured: boolean };
@@ -115,6 +117,149 @@ export type HealthResponse = {
   keepAwake: KeepAwakeState;
 };
 
+// ── Chats (M3) ──────────────────────────────────────────────────────────────
+
+export type FolderKind = 'repo' | 'folder' | 'loose';
+
+/** One chat in the folder list: a hub thread, or a CloudCLI session the hub hasn't adopted yet. */
+export type ChatListItem = {
+  /** The session to open: a thread's active session, or the bare session. */
+  sessionId: string;
+  threadId: string | null;
+  title: string;
+  agent: Agent;
+  lastActivity: string;
+  running: boolean;
+  /** Open inbox items for this chat. */
+  needsYou: number;
+};
+
+export type ChatFolder = {
+  /** Real path; null for "No folder". */
+  folder: string | null;
+  name: string;
+  kind: FolderKind;
+  missing: boolean;
+  chats: ChatListItem[];
+};
+
+export type ChatListResponse = { folders: ChatFolder[]; importRoots: string[] };
+
+export type PermissionModeOption = { value: string; label: string; description: string };
+
+export type CatalogAgent = {
+  agent: Agent;
+  label: string;
+  models: Array<{ value: string; label: string; description: string; efforts: string[]; defaultEffort: string | null }>;
+  permissionModes: PermissionModeOption[];
+  defaultPermissionMode: string;
+  supportsClearContext: boolean;
+  /** Which plan pays for this agent, from its login; null when CloudCLI can't tell. */
+  billedTo: { label: string; detail: string | null; known: boolean };
+};
+
+export type CatalogResponse = { agents: CatalogAgent[] };
+
+export type Selection = { model: string | null; effort: string | null; permissionMode: string };
+
+export type ChatSessionInfo = {
+  sessionId: string;
+  ordinal: number;
+  agent: Agent;
+  selection: Selection;
+  startedFromHandoffId: string | null;
+  createdAt: string;
+  /** False when the folder has its own .mcp.json, so the hub tools aren't there. */
+  hubTools: boolean;
+};
+
+export type HandoffStatus = 'drafting' | 'ready' | 'sent' | 'discarded' | 'failed';
+
+export type HandoffView = {
+  id: string;
+  direction: 'forward' | 'return';
+  fromSessionId: string;
+  fromAgent: Agent;
+  toSessionId: string | null;
+  toAgent: Agent;
+  summary: string;
+  editedByUser: boolean;
+  status: HandoffStatus;
+  error: string | null;
+  createdAt: string;
+  sentAt: string | null;
+};
+
+/** An approval in this chat, for the timeline. */
+export type ChatApprovalMarker = {
+  id: string;
+  sessionId: string;
+  itemId: string | null;
+  agent: Agent;
+  summary: string;
+  status: ApprovalStatus;
+  source: 'live_prompt' | 'agent_request';
+  receivedAt: string;
+  interruptedAt: string | null;
+  decidedAt: string | null;
+  decision: 'allow' | 'deny' | null;
+  decidedVia: string | null;
+};
+
+export type ScheduledView = { id: string; content: string; scheduledFor: string; status: string };
+
+export type RunState = { running: boolean; background: boolean; canInterrupt: boolean };
+
+/** `GET /api/chats/:sessionId`: everything the thread view needs besides history. */
+export type ChatView = {
+  sessionId: string;
+  title: string;
+  folder: string | null;
+  folderName: string;
+  thread: {
+    id: string;
+    activeSessionId: string;
+    sessions: ChatSessionInfo[];
+    handoffs: HandoffView[];
+    approvals: ChatApprovalMarker[];
+  } | null;
+  /** The session you'd send to. For a thread, its active session. */
+  agent: Agent;
+  selection: Selection;
+  run: RunState;
+  tokens: { used: number; total: number } | null;
+  scheduled: ScheduledView[];
+};
+
+export type ChatMessage = {
+  id: string;
+  sessionId: string;
+  timestamp: string;
+  kind: string;
+  role?: 'user' | 'assistant';
+  content?: string;
+  model?: string;
+  toolName?: string;
+  toolInput?: unknown;
+  toolId?: string;
+  toolResult?: { content?: string; isError?: boolean };
+  contextCleared?: boolean;
+  isCompactSummary?: boolean;
+  files?: Array<{ name?: string; path?: string }>;
+  seq?: number;
+  /** Live `status` events: the token budget. */
+  tokenBudget?: { used?: number; total?: number };
+  text?: string;
+  status?: string;
+  aborted?: boolean;
+  success?: boolean;
+  error?: unknown;
+};
+
+export type ChatHistory = { messages: ChatMessage[]; total: number; hasMore: boolean; offset: number };
+
+export type AttachmentRecord = { path: string; name: string; mimeType: string; size: number };
+
 /** Messages on `WS /api/events`. Payloads carry ids only; clients refetch. */
 export type HubChange =
   | { type: 'hello'; openCount: number }
@@ -122,6 +267,13 @@ export type HubChange =
   | { type: 'inbox.changed'; id: string; openCount: number }
   | { type: 'card.changed'; id: string }
   | { type: 'thread.changed'; id: string }
-  | { type: 'settings.changed' };
+  | { type: 'settings.changed' }
+  | { type: 'chats.changed' }
+  | { type: 'handoff.changed'; id: string; threadId: string }
+  /** A live event of a session this socket watches (`{type:'watch', sessionIds}`). */
+  | { type: 'session.event'; sessionId: string; event: ChatMessage };
+
+/** What a client may send on `WS /api/events`. */
+export type ClientFrame = { type: 'watch'; sessionIds: string[] };
 
 export type ApiError = { error: { code: string; message: string } };

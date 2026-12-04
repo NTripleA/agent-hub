@@ -3,7 +3,7 @@
 Agent Hub's local service. It owns the state CloudCLI doesn't have and talks to CloudCLI for everything else.
 See `../../BUILD-PLAN.md` for the design.
 
-As of M2 it does:
+As of M3 it does:
 
 - the approval flow: live prompts, the timed interrupt, approve and continue the same session, one-time grants;
 - Codex approvals: allowlisted commands only, run by the hub;
@@ -13,7 +13,17 @@ As of M2 it does:
 - serves the app (`apps/hub-ui`, built to `apps/hub-ui/out`) on the same origin as the API;
 - the no-sleep setting (`caffeinate -i` while it runs);
 - decisions on reviews and questions are kept until the agent's current turn ends, then delivered (CloudCLI refuses messages
-  mid-turn).
+  mid-turn);
+- chats (M3): every Claude Code and Codex session CloudCLI knows, grouped by folder; history, live events of the running turn,
+  sending, stop, model/effort/mode, clear context, scheduled messages and attachments, all through CloudCLI;
+- a session opened in Chats becomes a hub thread only when you first send, schedule or switch agent from the hub; from then on it
+  gets the hub's permission handling (the 15-minute pause);
+- switching agent within a chat: a handoff summary you can read and edit, then a new linked session, or the earlier session
+  resumed when you switch back.
+
+Chat modes: Claude offers "Ask before acting" (`default`), "Accept edits" and "Plan only"; Codex offers "Work in this folder"
+(`acceptEdits`). Claude's `auto` and `bypassPermissions` skip the permission callback, and Codex's `default` can't ask live, so
+none of those are offered. "Board rules" comes with boards (M4).
 
 ## Requirements
 
@@ -128,6 +138,10 @@ Pings carry a title, what's needed and a tailnet link. They never contain comman
 | `src/media.ts` | Range-capable media |
 | `src/peaks.ts` | waveform peaks |
 | `src/inbox.ts` | inbox reads for the UI |
+| `src/chats.ts` | the chat list, a chat's view and history, and the composer's actions |
+| `src/handoffs.ts` | switching agent inside a chat (summary, edit, linked session, switch back) |
+| `src/live.ts` | the current run's live events, relayed to the browsers watching that chat |
+| `src/threads.ts` | hub threads: starting, adopting a CloudCLI session, linked sessions, sending as the hub |
 | `src/contract.ts` | API response types, shared with hub-ui |
 | `src/keep-awake.ts` | the no-sleep setting |
 | `src/service.ts` | launchd install |

@@ -14,6 +14,10 @@
  *   POST /__test/busy     {session, busy}          CloudCLI refuses messages (run in progress)
  *   POST /__test/complete {session}                the session's turn ends
  *   GET  /__test/state                     frames, messages, actions, Range headers
+ *   POST /__test/chat/event   {session, event}       a live CloudCLI event for a chat
+ *   POST /__test/chat/reply   {session, text}        the agent answers: live text, written to history, then complete
+ *   POST /__test/chat/running {session, running, background}
+ *   GET  /__test/chat/state                 sessions created, scheduled, uploads, cleared contexts
  *
  *   E2E_PORT=3199 HUB_UI_DIR=../../apps/hub-ui/out node --import tsx test/e2e-server.ts
  */
@@ -26,13 +30,17 @@ import { z } from 'zod';
 
 import type { ApprovableAction } from '../src/approvals/approvable.js';
 import { ApprovalService } from '../src/approvals/service.js';
+import { ChatService } from '../src/chats.js';
+import type { CloudCliEvent } from '../src/cloudcli/socket.js';
 import { openDb, type Db } from '../src/db.js';
 import { HubEvents } from '../src/events.js';
+import { HandoffService } from '../src/handoffs.js';
 import { createHttpServer } from '../src/http.js';
+import { LiveSessions } from '../src/live.js';
 import { McpEndpoint } from '../src/mcp.js';
 import { findFfmpeg, PeaksService } from '../src/peaks.js';
 import { ThreadService } from '../src/threads.js';
-import { addHubSession, FakeChannel, RecordingNotifier, silentLog } from './helpers.js';
+import { addHubSession, FakeChannel, FakeCloudCli, RecordingNotifier, silentLog } from './helpers.js';
 
 const port = Number(process.env.E2E_PORT ?? 3199);
 const origin = `http://127.0.0.1:${port}`;
@@ -47,6 +55,12 @@ if (ffmpeg) {
     '-af', "volume='0.15+0.85*abs(sin(t/9))':eval=frame", '-b:a', '128k', track]);
 }
 fs.writeFileSync(path.join(work, 'notes.txt'), 'Loop point near 41:10 may click.\n');
+// Chats: a repo, a plain folder, and the hub's own "no folder" area.
+const repo = path.join(work, 'site');
+fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+const plain = path.join(work, 'thumbnails');
+fs.mkdirSync(plain);
+const loose = path.join(work, 'loose');
 
 type World = {
   db: Db;
@@ -56,7 +70,31 @@ type World = {
   mcp: McpEndpoint;
   actions: ApprovableAction[];
   keepAwake: boolean;
+  cloud: FakeCloudCli;
+  live: LiveSessions;
+  chats: ChatService;
+  handoffs: HandoffService;
+  threads: ThreadService;
 };
+
+/** Seeded chats: a Claude chat with history in the repo, a Codex chat there too, and one in a plain folder. */
+function seedChats(cloud: FakeCloudCli): void {
+  const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  cloud.addSession('chat-claude', { provider: 'claude', folder: repo, title: 'Fix the checkout page', lastActivity: at(5) });
+  const history = cloud.sessions.get('chat-claude')!.messages;
+  history.push(
+    { id: 'h1', sessionId: 'chat-claude', timestamp: at(30), provider: 'claude', kind: 'text', role: 'user', content: 'The checkout button does nothing on mobile.' },
+    { id: 'h2', sessionId: 'chat-claude', timestamp: at(29), provider: 'claude', kind: 'tool_use', toolName: 'Bash', toolId: 't1',
+      toolInput: { command: 'npm test -- checkout' }, toolResult: { content: '14 passed', isError: false } },
+    { id: 'h3', sessionId: 'chat-claude', timestamp: at(28), provider: 'claude', kind: 'text', role: 'assistant',
+      content: 'Found it: the **click handler** is attached before the button renders.\n\n- Moved it into `useEffect`\n- Added a test' },
+  );
+  cloud.addSession('chat-codex', { provider: 'codex', folder: repo, title: 'Write release notes', lastActivity: at(60) });
+  cloud.say('chat-codex', 'user', 'Draft notes for 2.1');
+  cloud.say('chat-codex', 'assistant', 'Here is a draft.');
+  cloud.addSession('chat-thumbs', { provider: 'claude', folder: plain, title: 'Thumbnail style tests', lastActivity: at(120) });
+  cloud.say('chat-thumbs', 'user', 'Try a darker background');
+}
 
 const events = new HubEvents();
 const ranges: string[] = [];
@@ -81,12 +119,40 @@ function build(): World {
     },
     folderFor: () => work,
   });
-  const threads = new ThreadService(db, { createSession: async () => ({ sessionId: 'new' }) }, channel, `${origin}/mcp`, silentLog);
+  const cloud = new FakeCloudCli();
+  seedChats(cloud);
+  const threads = new ThreadService(db, cloud, channel, `${origin}/mcp`, silentLog);
   const mcp = new McpEndpoint({ db, approvals: service, threads, notifier, events });
+  const live = new LiveSessions(channel);
+  fs.rmSync(loose, { recursive: true, force: true });
+  const chats = new ChatService({ db, rest: cloud, channel, threads, live, events, log: silentLog, looseRoot: loose });
+  const handoffs = new HandoffService({
+    db, threads, channel, live, events, log: silentLog,
+    lastTextFromHistory: async (id) => (await cloud.messages(id, 20, 0)).messages.filter((message) => message.role === 'assistant').at(-1)?.content ?? null,
+    guardIdle: (id, force) => chats.guardIdle(id, force),
+    activeRow: (id) => chats.activeRow(id),
+  });
+  // Like CloudCLI, a session shows as running from the moment a message is sent until its run completes.
+  const send = channel.sendMessage.bind(channel);
+  channel.sendMessage = async (sessionId, content, options) => {
+    await send(sessionId, content, options);
+    if (cloud.sessions.has(sessionId) && !cloud.runningList.some((entry) => entry.sessionId === sessionId)) {
+      cloud.runningList.push({ sessionId, provider: cloud.sessions.get(sessionId)!.provider, startedAt: Date.now(), lastSeq: 0 });
+    }
+  };
+  channel.on('event', (event: CloudCliEvent) => {
+    if (event.kind === 'complete') {
+      cloud.runningList = cloud.runningList.filter((entry) => entry.sessionId !== event.sessionId);
+    }
+  });
+  // Every chat folder starts without the hub's .mcp.json.
+  for (const folder of [repo, plain]) {
+    fs.rmSync(path.join(folder, '.mcp.json'), { force: true });
+  }
   addHubSession(db, { sessionId: 'claude-1', agent: 'claude', folder: work, hubRef: 'hub_claude' });
   addHubSession(db, { sessionId: 'codex-1', agent: 'codex', folder: work, hubRef: 'hub_codex' });
   addHubSession(db, { sessionId: 'claude-2', agent: 'claude', folder: work, hubRef: 'hub_review' });
-  return { db, channel, notifier, service, mcp, actions, keepAwake: false };
+  return { db, channel, notifier, service, mcp, actions, keepAwake: false, cloud, live, chats, handoffs, threads };
 }
 
 world = build();
@@ -105,7 +171,11 @@ const app = await createHttpServer({
   get db() { return world.db; },
   get approvals() { return world.service; },
   get mcp() { return world.mcp; },
-  threads: undefined as never,
+  get threads() { return world.threads; },
+  get chats() { return world.chats; },
+  get handoffs() { return world.handoffs; },
+  get live() { return world.live; },
+  watchSessions: (ids: string[]) => world.channel.subscribe(ids),
   events,
   log: silentLog,
   health: () => ({
@@ -201,6 +271,51 @@ app.post('/__test/complete', async (request) => {
   await world.service.onEvent({ kind: 'complete', sessionId: session, timestamp: new Date().toISOString() });
   return { ok: true };
 });
+
+/** A CloudCLI event, as hub-helper's socket would get it: live view and handoffs both see it. */
+const emitChat = (event: CloudCliEvent) => {
+  world.channel.emit('event', event);
+};
+
+let chatSeq = 0;
+app.post('/__test/chat/event', async (request) => {
+  const { session, event } = body(z.object({ session: z.string(), event: z.record(z.string(), z.unknown()) }), request.body);
+  chatSeq += 1;
+  emitChat({ seq: chatSeq, timestamp: new Date().toISOString(), ...event, sessionId: session, kind: String(event.kind) });
+  return { ok: true };
+});
+
+app.post('/__test/chat/reply', async (request) => {
+  const { session, text } = body(z.object({ session: z.string(), text: z.string() }), request.body);
+  const at = new Date().toISOString();
+  chatSeq += 1;
+  emitChat({ kind: 'text', sessionId: session, role: 'assistant', content: text, seq: chatSeq, timestamp: at, id: `live-${chatSeq}` });
+  const stored = world.cloud.sessions.get(session);
+  stored?.messages.push({ id: `stored-${chatSeq}`, sessionId: session, timestamp: at, provider: stored.provider, kind: 'text', role: 'assistant', content: text });
+  chatSeq += 1;
+  emitChat({ kind: 'complete', sessionId: session, seq: chatSeq, timestamp: new Date().toISOString(), success: true });
+  return { ok: true };
+});
+
+app.post('/__test/chat/running', async (request) => {
+  const { session, running, background } = body(z.object({ session: z.string(), running: z.boolean(), background: z.boolean().default(false) }), request.body);
+  world.cloud.runningList = world.cloud.runningList.filter((entry) => entry.sessionId !== session);
+  if (running) {
+    world.cloud.runningList.push({ sessionId: session, provider: 'claude', startedAt: Date.now(), lastSeq: 1, background });
+  }
+  return { ok: true };
+});
+
+app.get('/__test/chat/state', async () => ({
+  created: world.cloud.created,
+  scheduled: world.cloud.scheduled,
+  uploads: world.cloud.uploads,
+  cleared: world.cloud.cleared,
+  subscribed: world.channel.subscribed,
+  repo,
+  plain,
+  loose,
+}));
 
 app.get('/__test/state', async () => ({
   frames: world.channel.frames,

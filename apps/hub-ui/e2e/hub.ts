@@ -19,6 +19,19 @@ export function hub(request: APIRequestContext) {
     question: (question: string) => post<{ itemId: string }>('/__test/question', { question }),
     busy: (session: string, busy: boolean) => post('/__test/busy', { session, busy }),
     complete: (session: string) => post('/__test/complete', { session }),
+    chatEvent: (session: string, event: Record<string, unknown>) => post('/__test/chat/event', { session, event }),
+    reply: (session: string, text: string) => post('/__test/chat/reply', { session, text }),
+    running: (session: string, running: boolean, background = false) => post('/__test/chat/running', { session, running, background }),
+    chatState: async () => (await (await request.get('/__test/chat/state')).json()) as {
+      created: Array<{ provider: string; projectPath: string; initialMessage: string; model?: string; effort?: string; permissionMode?: string }>;
+      scheduled: Array<{ id: string; sessionId: string; content: string; scheduledFor: string; status: string }>;
+      uploads: Array<{ name: string; mimeType: string; size: number }>;
+      cleared: string[];
+      subscribed: string[];
+      repo: string;
+      plain: string;
+      loose: string;
+    },
     state: async () => (await (await request.get('/__test/state')).json()) as {
       frames: Array<Record<string, unknown>>;
       messages: Array<{ sessionId: string; content: string; options: Record<string, unknown> }>;

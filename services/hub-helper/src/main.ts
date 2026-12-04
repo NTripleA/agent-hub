@@ -6,14 +6,17 @@
 import path from 'node:path';
 
 import { ApprovalService } from './approvals/service.js';
+import { ChatService } from './chats.js';
 import { CloudCliTokens, loadCloudCliIdentity, StartupError } from './cloudcli/credentials.js';
 import { CloudCliRest } from './cloudcli/rest.js';
 import { CloudCliSocket } from './cloudcli/socket.js';
 import { loadConfig } from './config.js';
 import { getSetting, openDb, setSetting } from './db.js';
 import { HubEvents } from './events.js';
+import { HandoffService } from './handoffs.js';
 import { APPROVAL_TIMEOUT_KEY, createHttpServer, DEFAULT_APPROVAL_TIMEOUT_MINUTES } from './http.js';
 import { KEEP_AWAKE_KEY, KeepAwake, keepAwakeDefault } from './keep-awake.js';
+import { LiveSessions } from './live.js';
 import { createLogger } from './log.js';
 import { findFfmpeg, PeaksService } from './peaks.js';
 import { cloudCliConfigStale, maxApprovalTimeoutMinutes, selfTest } from './startup.js';
@@ -62,6 +65,18 @@ async function main(): Promise<void> {
     },
   });
   const mcp = new McpEndpoint({ db, approvals, threads, notifier, events });
+  const live = new LiveSessions(socket);
+  const chats = new ChatService({ db, rest, channel: socket, threads, live, events, log, looseRoot: path.join(config.dataDir, 'loose') });
+  const handoffs = new HandoffService({
+    db, threads, channel: socket, live, events, log,
+    lastTextFromHistory: async (sessionId) => {
+      const page = await rest.messages(sessionId, 20, 0);
+      return page.messages.filter((message) => message.kind === 'text' && message.role === 'assistant' && message.content?.trim()).at(-1)?.content ?? null;
+    },
+    guardIdle: (sessionId, force) => chats.guardIdle(sessionId, force),
+    activeRow: (sessionId) => chats.activeRow(sessionId),
+  });
+  handoffs.recover();
 
   const ffmpeg = findFfmpeg();
   if (!ffmpeg) {
@@ -82,7 +97,7 @@ async function main(): Promise<void> {
 
   const app = await createHttpServer({
     config: { ...config, mcpToken }, db, approvals, threads, mcp, events, log, maxApprovalTimeoutMinutes: maxTimeout,
-    peaks, keepAwake, telegram, uiDir: config.uiDir,
+    peaks, keepAwake, telegram, uiDir: config.uiDir, chats, handoffs, live, watchSessions: (sessionIds) => socket.subscribe(sessionIds),
     health: () => ({
       ok: true,
       cloudcli: {

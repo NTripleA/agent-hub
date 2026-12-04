@@ -961,3 +961,86 @@ through that address:
    - The test projects were archived and their folders removed.
 
 **M2 is done.** Still open: the "install dependencies" approvable type (deferred to M4). M3–M5 wait for you.
+
+
+## 15. M3 status (2026-12-04)
+
+**Your choices for M3:** Chats lists every folder CloudCLI knows, and you can narrow it in Settings; "Board rules" is hidden until
+M4; the D9 split stays (chats you hold in CloudCLI's own UI get the Inbox and pings, but no automatic pause).
+
+**Built:**
+
+- **hub-helper:**
+  - `src/chats.ts`: the folder list, the chat view, history, and the composer's actions;
+  - `src/handoffs.ts`: switching agent (section 5);
+  - `src/live.ts`: the live-event relay;
+  - `threads.ts`: adopting CloudCLI sessions and adding linked sessions;
+  - migration `003_chats.sql`, which adds columns only.
+- **hub-ui:** the Chats screen (list, thread, picker, composer, handoff panel), a small safe Markdown renderer, and the import-folders
+  section in Settings.
+
+**API.** These routes are keyed by CloudCLI session id rather than thread id (section 3 had `/api/threads/:id/…`), because a chat
+only becomes a thread on first use:
+
+- `GET /api/chats?q=`, `GET /api/chats/catalog`, `POST /api/chats`;
+- `GET /api/chats/:sessionId`, `GET …/messages?limit&offset`;
+- `POST …/messages`, `POST …/stop`, `PUT …/selection`, `POST …/clear-context`, `POST …/scheduled`;
+- `DELETE /api/chats/scheduled/:id`;
+- `POST …/handoffs`, `PUT /api/handoffs/:id`, `POST /api/handoffs/:id/send|discard`;
+- `POST /api/attachments` (raw body, at most 10 MB);
+- `/api/events`: a browser can send `{type:'watch', sessionIds}` and then gets `session.event` frames for those sessions only.
+
+**Decisions made while building:**
+
+- **Permission modes.** Codex offers only `acceptEdits` ("Work in this folder"). CloudCLI maps Codex `default` to `on-request`,
+  which Codex under CloudCLI can't answer, so actions would fail instead of asking. Claude offers `default`, `acceptEdits` and
+  `plan`.
+- **A folder with its own `.mcp.json`** still gets chats, without the hub tools; the chat says so. Workers there are still refused,
+  as section 12 says.
+- **"No folder" chats** get their own folder under `~/.agent-hub/loose/`. The Codex app's `~/Documents/Codex/<date>/…` chats are
+  grouped there too.
+- **Archived chats.** A hub chat whose sessions are no longer in CloudCLI's list (archived there) is hidden in the hub too, after a
+  2-minute grace for new chats.
+- **"Billed to"** reads CloudCLI's login check. For Claude that check says "not authenticated" even though sessions work (the login
+  is in the Keychain), so the picker says it can't confirm the plan instead of guessing.
+- **Handoff summaries** come from the outgoing agent, using the fixed headings Goal, Decided, Branch, Open questions, Files. If
+  hub-helper restarts while one is being written, that handoff is marked failed rather than left hanging. A failed summary can be
+  written by hand.
+
+**Verified:**
+
+- **Unit tests:** 81 for hub-helper (16 of them for M3). Lint is clean, and both apps typecheck and build.
+- **Browser tests:** 21 (12 inbox, 8 chats on desktop, 1 on phone), passing 3 runs in a row. They cover:
+  - the list, history and Markdown;
+  - sending, which adopts the chat (preamble once), and live events then history;
+  - the background-work confirm, and Stop;
+  - the picker and Tab between modes;
+  - a full Claude → Codex handoff with an edited summary;
+  - a new "no folder" chat with an attachment, and scheduling then cancelling a message;
+  - a live prompt allowed from the chat's timeline;
+  - the import-folders setting;
+  - the phone layout.
+- **Live, through the running service, with real agents:**
+  1. a new Claude chat (Haiku, low effort);
+  2. a second message, with no preamble in the history;
+  3. a summary from Claude, then a new Codex session (`gpt-6-luna`, low effort) that replied;
+  4. a summary from Codex, then the first Claude session resumed with the same id, which replied.
+  - Screenshots of that chat on desktop and phone were checked.
+  - The test projects were archived and their folders removed.
+- **Bugs found live and fixed:**
+  - CloudCLI sends a token-usage `status` event after `complete`; it was taken as a new run, so the chat looked busy forever.
+  - CloudCLI can still list a run for a moment after it ends; a send right then now waits up to 2 s instead of failing.
+  - A DELETE carried a JSON content type with no body, so cancelling a scheduled message failed.
+- **Cleanup:** four leftover M0/M1 test projects in `/tmp/cloudcli-spike` were archived in CloudCLI.
+- **Database backup:** `~/.agent-hub/hub.db` was backed up to `hub.db.bak-pre-m3` before the migration.
+
+**Not done in M3:**
+
+- Word-by-word streaming (text still arrives in whole blocks; section 1).
+- `@` file mentions and `/` commands in the composer.
+- Renaming or archiving chats from the hub (do it in CloudCLI).
+
+**Waiting on you:**
+
+- A look at Chats on your Mac and your iPhone: `https://<your-mac>.<your-tailnet>.ts.net/chats/`.
+- The go-ahead for M4.

@@ -30,6 +30,45 @@ export type StartThreadInput = {
 
 export type StartedThread = { threadId: string; threadSessionId: string; cloudcliSessionId: string; hubRef: string };
 
+export type ThreadSessionRow = {
+  id: string;
+  thread_id: string;
+  ordinal: number;
+  cloudcli_session_id: string;
+  agent: Agent;
+  model: string | null;
+  effort: string | null;
+  permission_mode: string | null;
+  started_from_handoff_id: string | null;
+  hub_ref: string;
+  preamble_sent: number;
+  hub_tools: number;
+  created_at: string;
+  last_active_at: string | null;
+};
+
+export type ThreadRow = { id: string; kind: string; title: string; folder: string; card_id: string | null; active_session_id: string | null; created_at: string; updated_at: string };
+
+/** Modes that skip the permission callback, so nothing could be gated (BUILD-PLAN.md section 1). Hub sessions never use them. */
+export const UNGATED_MODES = ['bypassPermissions', 'auto'];
+
+export function defaultMode(agent: Agent): string {
+  return agent === 'codex' ? 'acceptEdits' : 'default';
+}
+
+export function realFolder(folder: string): string {
+  let real: string;
+  try {
+    real = fs.realpathSync(folder);
+  } catch {
+    throw new ConflictError(`folder not found: ${folder}`);
+  }
+  if (!fs.statSync(real).isDirectory()) {
+    throw new ConflictError(`not a folder: ${real}`);
+  }
+  return real;
+}
+
 /** The `.mcp.json` entry for the hub tools (BUILD-PLAN.md section 12, D1). The token comes from the agent's environment. */
 export function hubMcpEntry(mcpUrl: string) {
   return { type: 'http', url: mcpUrl, headers: { Authorization: 'Bearer ${HUB_MCP_TOKEN}' } };
@@ -69,6 +108,22 @@ export function ensureClaudeMcpConfig(folder: string, mcpUrl: string): 'written'
   return 'written';
 }
 
+/**
+ * For chats: like ensureClaudeMcpConfig, but a folder with its own `.mcp.json`
+ * is fine. The chat runs without the hub tools instead of being refused
+ * (live prompts still reach the Inbox; only request_review and friends are missing).
+ */
+export function claudeMcpConfigForChat(folder: string, mcpUrl: string): 'written' | 'present' | 'foreign' {
+  try {
+    return ensureClaudeMcpConfig(folder, mcpUrl);
+  } catch (error) {
+    if (error instanceof ConflictError) {
+      return 'foreign';
+    }
+    throw error;
+  }
+}
+
 /** The first lines every hub session reads: its hub_ref and the gate rules. */
 export function sessionPreamble(agent: Agent, hubRef: string): string {
   const common = [
@@ -87,28 +142,25 @@ export function sessionPreamble(agent: Agent, hubRef: string): string {
 export class ThreadService {
   constructor(
     private readonly db: Db,
-    private readonly rest: Pick<CloudCliRest, 'createSession'>,
+    private readonly rest: Pick<CloudCliRest, 'createSession'> & Partial<Pick<CloudCliRest, 'session' | 'activeModel'>>,
     private readonly channel: SessionChannel,
     private readonly mcpUrl: string,
     private readonly log: Logger,
     private readonly clock: Clock = Date.now,
   ) {}
 
-  async start(input: StartThreadInput): Promise<StartedThread> {
-    let folder: string;
-    try {
-      folder = fs.realpathSync(input.folder);
-    } catch {
-      throw new ConflictError(`folder not found: ${input.folder}`);
-    }
-    if (!fs.statSync(folder).isDirectory()) {
-      throw new ConflictError(`not a folder: ${folder}`);
-    }
-    if (input.agent === 'claude') {
+  async start(input: StartThreadInput, extraOptions: Record<string, unknown> = {}): Promise<StartedThread> {
+    const folder = realFolder(input.folder);
+    const kind = input.kind ?? 'chat';
+    let hubTools = true;
+    if (input.agent === 'claude' && kind === 'chat') {
+      hubTools = claudeMcpConfigForChat(folder, this.mcpUrl) !== 'foreign';
+    } else if (input.agent === 'claude') {
+      // Workers need the hub tools to report back, so they still refuse a folder with its own .mcp.json.
       ensureClaudeMcpConfig(folder, this.mcpUrl);
     }
-    const permissionMode = input.permissionMode ?? (input.agent === 'codex' ? 'acceptEdits' : 'default');
-    if (['bypassPermissions', 'auto'].includes(permissionMode)) {
+    const permissionMode = input.permissionMode ?? defaultMode(input.agent);
+    if (UNGATED_MODES.includes(permissionMode)) {
       throw new ConflictError(`${permissionMode} skips permission prompts, so nothing could be gated; hub sessions don't use it`);
     }
     const title = input.title ?? input.message.split('\n')[0]?.slice(0, 80) ?? 'Hub session';
@@ -124,18 +176,138 @@ export class ThreadService {
     this.db.transaction(() => {
       this.db.prepare(`INSERT INTO threads (id, kind, title, folder, card_id, active_session_id, created_at, updated_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(threadId, input.kind ?? 'chat', title, folder, input.cardId ?? null, threadSessionId, now, now);
-      this.db.prepare(`INSERT INTO thread_sessions (id, thread_id, ordinal, cloudcli_session_id, agent, model, effort, permission_mode, hub_ref, created_at)
-                       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(threadSessionId, threadId, sessionId, input.agent, input.model ?? null, input.effort ?? null, permissionMode, hubRef, now);
+        .run(threadId, kind, title, folder, input.cardId ?? null, threadSessionId, now, now);
+      this.db.prepare(`INSERT INTO thread_sessions (id, thread_id, ordinal, cloudcli_session_id, agent, model, effort, permission_mode, hub_ref,
+                         hub_tools, created_at, last_active_at)
+                       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(threadSessionId, threadId, sessionId, input.agent, input.model ?? null, input.effort ?? null, permissionMode, hubRef,
+          hubTools ? 1 : 0, now, now);
     })();
 
     await this.channel.sendMessage(sessionId, `${sessionPreamble(input.agent, hubRef)}\n\n${input.message}`, {
       ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}),
       ...hubSendOptions(input.agent, permissionMode),
+      ...extraOptions,
     });
     this.log.info('hub session started', { threadId, agent: input.agent });
     return { threadId, threadSessionId, cloudcliSessionId: sessionId, hubRef };
+  }
+
+  /**
+   * Wraps a CloudCLI session the hub didn't start in a chat thread (BUILD-PLAN.md section 2: a session found in Chats
+   * becomes a thread lazily, on first send, handoff or schedule). Its next hub message carries the preamble.
+   */
+  async adopt(cloudcliSessionId: string): Promise<ThreadSessionRow> {
+    const existing = this.sessionRow(cloudcliSessionId);
+    if (existing) {
+      return existing;
+    }
+    if (!this.rest.session) {
+      throw new ConflictError('adopting sessions is not available here');
+    }
+    const details = await this.rest.session(cloudcliSessionId);
+    if (details.provider !== 'claude' && details.provider !== 'codex') {
+      throw new ConflictError(`the hub works with Claude Code and Codex sessions, not ${details.provider}`);
+    }
+    const agent = details.provider;
+    const folderPath = details.project?.fullPath ?? details.project?.path;
+    if (!folderPath) {
+      throw new ConflictError('CloudCLI doesn\'t know this session\'s folder');
+    }
+    const folder = realFolder(folderPath);
+    const hubTools = agent === 'claude' ? claudeMcpConfigForChat(folder, this.mcpUrl) !== 'foreign' : true;
+    const current = this.rest.activeModel ? await this.rest.activeModel(agent, cloudcliSessionId).catch(() => null) : null;
+    const mode = current?.permissionMode && !UNGATED_MODES.includes(current.permissionMode) ? current.permissionMode : defaultMode(agent);
+
+    const now = iso(this.clock());
+    const threadId = newId(this.clock());
+    const threadSessionId = newId(this.clock());
+    const hubRef = `hub_${randomBytes(12).toString('hex')}`;
+    this.db.transaction(() => {
+      this.db.prepare(`INSERT INTO threads (id, kind, title, folder, active_session_id, created_at, updated_at) VALUES (?, 'chat', ?, ?, ?, ?, ?)`)
+        .run(threadId, (details.summary || 'Chat').slice(0, 200), folder, threadSessionId, now, now);
+      this.db.prepare(`INSERT INTO thread_sessions (id, thread_id, ordinal, cloudcli_session_id, agent, model, effort, permission_mode, hub_ref,
+                         preamble_sent, hub_tools, created_at, last_active_at)
+                       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
+        .run(threadSessionId, threadId, cloudcliSessionId, agent, current?.model ?? null, current?.effort ?? null, mode, hubRef, hubTools ? 1 : 0, now, now);
+    })();
+    this.log.info('session adopted into a chat thread', { threadId, agent });
+    return this.sessionRow(cloudcliSessionId)!;
+  }
+
+  /** A new linked session in an existing thread (a forward handoff, section 5). It becomes the thread's active session. */
+  async addSession(threadId: string, input: { agent: Agent; model: string | null; effort: string | null; permissionMode: string; handoffId: string }):
+    Promise<ThreadSessionRow> {
+    const thread = this.thread(threadId);
+    if (!thread) {
+      throw new ConflictError('thread not found');
+    }
+    if (UNGATED_MODES.includes(input.permissionMode)) {
+      throw new ConflictError(`${input.permissionMode} skips permission prompts; hub sessions don't use it`);
+    }
+    const folder = realFolder(thread.folder);
+    const hubTools = input.agent === 'claude' ? claudeMcpConfigForChat(folder, this.mcpUrl) !== 'foreign' : true;
+    const { sessionId } = await this.rest.createSession({
+      provider: input.agent, projectPath: folder, initialMessage: thread.title,
+      ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), permissionMode: input.permissionMode,
+    });
+    const now = iso(this.clock());
+    const id = newId(this.clock());
+    const ordinal = ((this.db.prepare('SELECT MAX(ordinal) AS n FROM thread_sessions WHERE thread_id = ?').get(threadId) as { n: number | null }).n ?? 0) + 1;
+    this.db.prepare(`INSERT INTO thread_sessions (id, thread_id, ordinal, cloudcli_session_id, agent, model, effort, permission_mode, hub_ref,
+                       started_from_handoff_id, preamble_sent, hub_tools, created_at, last_active_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
+      .run(id, threadId, ordinal, sessionId, input.agent, input.model, input.effort, input.permissionMode, `hub_${randomBytes(12).toString('hex')}`,
+        input.handoffId, hubTools ? 1 : 0, now, now);
+    return this.sessionRow(sessionId)!;
+  }
+
+  setActiveSession(threadId: string, threadSessionId: string): void {
+    this.db.prepare('UPDATE threads SET active_session_id = ?, updated_at = ? WHERE id = ?').run(threadSessionId, iso(this.clock()), threadId);
+  }
+
+  /**
+   * Sends a message as the hub: the preamble once (adopted and linked sessions haven't seen their hub_ref), the
+   * session's stored selection, and the hub's send options.
+   */
+  async send(row: ThreadSessionRow, content: string, extra: Record<string, unknown> = {}): Promise<void> {
+    const text = row.preamble_sent ? content : `${sessionPreamble(row.agent, row.hub_ref)}\n\n${content}`;
+    await this.channel.sendMessage(row.cloudcli_session_id, text, this.sendOptions(row, extra));
+    this.db.prepare('UPDATE thread_sessions SET preamble_sent = 1, last_active_at = ? WHERE id = ?').run(iso(this.clock()), row.id);
+    this.db.prepare('UPDATE threads SET updated_at = ? WHERE id = ?').run(iso(this.clock()), row.thread_id);
+  }
+
+  /** chat.send options for this session: its model and effort, plus the hub's permission settings. */
+  sendOptions(row: ThreadSessionRow, extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      ...(row.model ? { model: row.model } : {}), ...(row.effort ? { effort: row.effort } : {}),
+      ...hubSendOptions(row.agent, row.permission_mode),
+      ...extra,
+    };
+  }
+
+  setSelection(threadSessionId: string, selection: { model: string | null; effort: string | null; permissionMode: string }): void {
+    if (UNGATED_MODES.includes(selection.permissionMode)) {
+      throw new ConflictError(`${selection.permissionMode} skips permission prompts; hub sessions don't use it`);
+    }
+    this.db.prepare('UPDATE thread_sessions SET model = ?, effort = ?, permission_mode = ? WHERE id = ?')
+      .run(selection.model, selection.effort, selection.permissionMode, threadSessionId);
+  }
+
+  sessionRow(cloudcliSessionId: string): ThreadSessionRow | null {
+    return (this.db.prepare('SELECT * FROM thread_sessions WHERE cloudcli_session_id = ?').get(cloudcliSessionId) as ThreadSessionRow | undefined) ?? null;
+  }
+
+  sessionById(threadSessionId: string): ThreadSessionRow | null {
+    return (this.db.prepare('SELECT * FROM thread_sessions WHERE id = ?').get(threadSessionId) as ThreadSessionRow | undefined) ?? null;
+  }
+
+  sessionsOf(threadId: string): ThreadSessionRow[] {
+    return this.db.prepare('SELECT * FROM thread_sessions WHERE thread_id = ? ORDER BY ordinal').all(threadId) as ThreadSessionRow[];
+  }
+
+  thread(threadId: string): ThreadRow | null {
+    return (this.db.prepare('SELECT * FROM threads WHERE id = ?').get(threadId) as ThreadRow | undefined) ?? null;
   }
 
   folderFor(threadSessionId: string): string | null {

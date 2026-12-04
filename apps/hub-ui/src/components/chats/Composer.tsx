@@ -1,0 +1,235 @@
+'use client';
+
+/**
+ * The composer (design: Chats). Enter sends, Shift+Enter starts a new line,
+ * Tab cycles the permission modes. Attach, token meter, clear context
+ * (Claude only), schedule, and the agent and model picker sit underneath.
+ */
+import { useRef, useState, type KeyboardEvent } from 'react';
+
+import type { Agent, AttachmentRecord, CatalogResponse, Selection } from '@contract';
+import { api, errorMessage } from '@/lib/api';
+import { AGENT_LABEL, compactNumber, modeLabel, selectionLabel } from '@/lib/chat';
+import { AgentGlyph } from './Timeline';
+import { Picker } from './Picker';
+
+type Props = {
+  catalog: CatalogResponse | null;
+  agent: Agent;
+  selection: Selection;
+  existing: boolean;
+  running: boolean;
+  canStop: boolean;
+  tokens: { used: number; total: number } | null;
+  supportsClear: boolean;
+  /** Why sending is off right now (a handoff is pending, an older session…); null when it's on. */
+  blocked: string | null;
+  onSend: (content: string, attachments: AttachmentRecord[]) => Promise<boolean>;
+  onStop: () => Promise<void>;
+  onClear: (() => Promise<void>) | null;
+  onSchedule: ((content: string, at: Date) => Promise<void>) | null;
+  onSelection: (agent: Agent, selection: Selection) => void;
+};
+
+function localInputValue(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function Composer(props: Props) {
+  const { catalog, agent, selection, running, tokens, blocked } = props;
+  const [text, setText] = useState('');
+  const [attachments, setAttachments] = useState<AttachmentRecord[]>([]);
+  const [uploading, setUploading] = useState(0);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [when, setWhen] = useState(() => localInputValue(new Date(Date.now() + 3_600_000)));
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const area = useRef<HTMLTextAreaElement>(null);
+
+  const modes = catalog?.agents.find((entry) => entry.agent === agent)?.permissionModes ?? [];
+  const canSend = !blocked && !running && !sending && uploading === 0 && (text.trim().length > 0 || attachments.length > 0);
+
+  const submit = async () => {
+    if (!canSend) {
+      return;
+    }
+    setSending(true);
+    setError(null);
+    try {
+      if (await props.onSend(text, attachments)) {
+        setText('');
+        setAttachments([]);
+      }
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setSending(false);
+      area.current?.focus();
+    }
+  };
+
+  const cycleMode = () => {
+    if (modes.length < 2) {
+      return;
+    }
+    const index = modes.findIndex((mode) => mode.value === selection.permissionMode);
+    props.onSelection(agent, { ...selection, permissionMode: modes[(index + 1) % modes.length]!.value });
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void submit();
+    } else if (event.key === 'Tab' && !event.shiftKey && modes.length > 1) {
+      event.preventDefault();
+      cycleMode();
+    }
+  };
+
+  const addFiles = async (files: FileList | null) => {
+    if (!files) {
+      return;
+    }
+    setError(null);
+    for (const file of Array.from(files)) {
+      if (file.size > 10 * 1024 * 1024) {
+        setError(`${file.name} is over 10 MB, CloudCLI's limit for attachments.`);
+        continue;
+      }
+      setUploading((count) => count + 1);
+      try {
+        const stored = await api.upload(file);
+        setAttachments((current) => [...current, stored]);
+      } catch (failure) {
+        setError(`${file.name}: ${errorMessage(failure)}`);
+      } finally {
+        setUploading((count) => count - 1);
+      }
+    }
+    if (fileInput.current) {
+      fileInput.current.value = '';
+    }
+  };
+
+  const schedule = async () => {
+    if (!props.onSchedule || !text.trim()) {
+      setError('Write the message to schedule first.');
+      return;
+    }
+    const at = new Date(when);
+    if (Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) {
+      setError('Pick a time in the future.');
+      return;
+    }
+    setSending(true);
+    setError(null);
+    try {
+      await props.onSchedule(text, at);
+      setText('');
+      setScheduleOpen(false);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const meter = tokens
+    ? agent === 'claude'
+      ? { text: compactNumber(tokens.used), title: `${tokens.used.toLocaleString()} of ${tokens.total.toLocaleString()} tokens of context in use` }
+      : { text: '—', title: `Codex reports a running total, not the context in use: ${tokens.used.toLocaleString()} tokens this session` }
+    : null;
+
+  return (
+    <div className="composer-wrap">
+      {pickerOpen && catalog ? (
+        <Picker catalog={catalog} agent={agent} selection={selection} existing={props.existing}
+          onClose={() => setPickerOpen(false)}
+          onApply={(nextAgent, nextSelection) => {
+            setPickerOpen(false);
+            props.onSelection(nextAgent, nextSelection);
+          }} />
+      ) : null}
+      {scheduleOpen ? (
+        <div role="dialog" aria-label="Schedule this message" className="picker schedule">
+          <label className="label" htmlFor="schedule-at">Send this message at</label>
+          <input id="schedule-at" type="datetime-local" className="input input-wide" value={when} min={localInputValue(new Date())} onChange={(event) => setWhen(event.target.value)} />
+          <p className="hint">CloudCLI sends it then, even if this page is closed. If the agent is busy at that time, it waits for the run to end.</p>
+          <div className="buttons">
+            <button type="button" className="btn btn-primary btn-small" disabled={sending} onClick={() => void schedule()}>Schedule</button>
+            <button type="button" className="btn btn-ghost btn-small" onClick={() => setScheduleOpen(false)}>Cancel</button>
+          </div>
+        </div>
+      ) : null}
+
+      <form className="composer" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+        <label htmlFor="thread-msg" className="visually-hidden">Message {AGENT_LABEL[agent]}</label>
+        {attachments.length > 0 || uploading > 0 ? (
+          <div className="attachments">
+            {attachments.map((file, index) => (
+              <span key={file.path} className="attachment">
+                {file.name}
+                <button type="button" aria-label={`Remove ${file.name}`} onClick={() => setAttachments(attachments.filter((_, other) => other !== index))}>×</button>
+              </span>
+            ))}
+            {uploading > 0 ? <span className="attachment muted">Uploading…</span> : null}
+          </div>
+        ) : null}
+        <textarea id="thread-msg" ref={area} rows={2} value={text} onChange={(event) => setText(event.target.value)} onKeyDown={onKeyDown}
+          placeholder={blocked ?? (running ? `${AGENT_LABEL[agent]} is working…` : `Message ${AGENT_LABEL[agent]}`)} disabled={Boolean(blocked)} />
+        <div className="composer-bar">
+          <input ref={fileInput} type="file" multiple hidden onChange={(event) => void addFiles(event.target.files)} />
+          <button type="button" className="tool-btn" aria-label="Attach file" title="Attach file" disabled={Boolean(blocked)} onClick={() => fileInput.current?.click()}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L14 7" /></svg>
+          </button>
+          {meter ? (
+            <span className="meter" title={meter.title}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="2" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4" /></svg>
+              {meter.text} <span className="muted">{agent === 'claude' ? 'tokens' : 'context'}</span>
+            </span>
+          ) : null}
+          {props.onClear ? (
+            <button type="button" className="tool-btn" aria-label="Clear context" title="Clear context: the next message starts fresh; history stays"
+              disabled={running || Boolean(blocked)}
+              onClick={() => {
+                if (window.confirm('Clear the context? Claude keeps the history on screen but remembers nothing before your next message.')) {
+                  void props.onClear?.().catch((failure: unknown) => setError(errorMessage(failure)));
+                }
+              }}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M16 4l5 5-9 9H7l-3-3z" /><path d="M10 20h10" /></svg>
+            </button>
+          ) : null}
+          <span className="spacer" />
+          {props.onSchedule ? (
+            <button type="button" className="tool-btn bordered" aria-label="Schedule this message" title="Schedule this message" aria-expanded={scheduleOpen}
+              disabled={Boolean(blocked)} onClick={() => { setPickerOpen(false); setScheduleOpen(!scheduleOpen); }}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></svg>
+            </button>
+          ) : null}
+          <button type="button" className="select-btn" aria-expanded={pickerOpen} aria-haspopup="dialog" disabled={!catalog || Boolean(blocked)}
+            onClick={() => { setScheduleOpen(false); setPickerOpen(!pickerOpen); }}>
+            <AgentGlyph agent={agent} />
+            <span className="select-label">{selectionLabel(agent, selection, catalog)}</span>
+          </button>
+          <button type="button" className="mode-btn" title={modes.length > 1 ? 'Change mode (Tab)' : modes[0]?.description} disabled={modes.length < 2 || Boolean(blocked)} onClick={cycleMode}>
+            {modeLabel(agent, selection.permissionMode, catalog)}
+          </button>
+          {running && props.canStop ? (
+            <button type="button" className="send stop" aria-label="Stop" title="Stop" onClick={() => void props.onStop().catch((failure: unknown) => setError(errorMessage(failure)))}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
+            </button>
+          ) : (
+            <button type="submit" className="send" aria-label="Send" disabled={!canSend}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 12l16-8-6 16-2-7z" /></svg>
+            </button>
+          )}
+        </div>
+        <div className="composer-hint">Enter to send · Shift+Enter for a new line{modes.length > 1 ? ' · Tab to change modes' : ''}</div>
+      </form>
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
+    </div>
+  );
+}
