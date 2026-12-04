@@ -863,7 +863,7 @@ question on the card. The approvable-type mechanism is generic, so adding it is 
 2. **D-deps:** add `install dependencies` as an approvable type (section 12)?
 3. Still to verify live: `request_review` from a Claude session (covered by tests, not yet run live).
 
-## 14. M2 status (2026-12-03)
+## 14. M2 status (2026-12-03; done 2026-12-04)
 
 **Built:** `apps/hub-ui` (Next.js 16, static export) and the M2 parts of hub-helper.
 
@@ -950,4 +950,14 @@ through that address:
    - Keep-awake was saved as off by an earlier test, and the saved value outranks the service default, so it was turned back on in
      Settings. `pmset -g assertions` then showed caffeinate asserting on behalf of the service's pid.
    - A `kill -9` of hub-helper was restarted by launchd in about 2 s, and keep-awake came back with the new pid.
-4. **The M2 done-check:** with the Mac idle past its sleep timer and the screen locked, a phone approval still lands. Run it after 1–3.
+4. ~~The M2 done-check~~ **Passed 2026-12-04.** The Mac was on battery with a 1-minute sleep timer and the lid open.
+   - A Claude live prompt (`date > done-check.txt`) arrived at 01:39:01. The screen was locked, and the display had been off since
+     01:35:04.
+   - It was allowed from the phone at 01:49:08 (`decided_via: phone`), and the command ran the same second.
+   - `pmset -g log` shows no sleep events during the test. After 01:35:04, the only lasting idle-sleep assertion was hub-helper's
+     caffeinate (on behalf of the service's pid). Claude's own `Electron` assertion was released at 01:34:46, and the display assertion
+     was released when the display turned off.
+   - The first attempt (01:21) was cancelled and rerun at your request. The Mac didn't sleep during it either.
+   - The test projects were archived and their folders removed.
+
+**M2 is done.** Still open: the "install dependencies" approvable type (deferred to M4). M3–M5 wait for you.
