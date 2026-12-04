@@ -923,11 +923,22 @@ question on the card. The approvable-type mechanism is generic, so adding it is 
   - Codex `git push` approved from the phone layout: the hub pushed once to a local bare remote, and Codex got the output.
   - No-sleep on: `pmset -g assertions` shows `caffeinate` "asserting on behalf of" hub-helper's pid. Off: gone.
 
+**Phone access (D5), done 2026-12-04:** you enabled HTTPS certificates on the tailnet, then `tailscale serve --bg 3100` was run.
+`tailscale serve status` shows `https://<your-mac>.<your-tailnet>.ts.net (tailnet only)` proxying to `127.0.0.1:3100`. Checked
+through that address:
+
+- `/api/health`, `/inbox/` and a `PATCH /api/settings` return 200, with a valid certificate. The WebSocket upgrade on `/api/events`
+  returns 101. The frame-blocking headers are present.
+- A forged `Tailscale-User-Login` sent through serve still passes: serve replaces it with the real login.
+- Against `127.0.0.1:3100` directly, these all return 403:
+  - proxy headers with no owner login;
+  - proxy headers with a different login;
+  - a non-loopback `Host`.
+- A plain loopback request (the desktop) returns 200.
+
 **Waiting on you:**
 
-1. **`tailscale serve --bg 3100`** (D5). It changes your Tailscale config, so it's yours to run or approve. hub-helper's `.env`
-   already has `HUB_OWNER_TAILSCALE_LOGIN` and `HUB_PUBLIC_URL` for this Mac. Then a check that serve sends the login header as
-   expected.
+1. ~~`tailscale serve --bg 3100`~~ Done (see above). To undo: `tailscale serve --https=443 off`.
 2. **The manual check on a real iPhone over Tailscale:** open a review, play and seek the mp3.
 3. **Optional `npm run service:install`** (D8, writes `~/Library/LaunchAgents/com.agent-hub.hub-helper.plist`).
 4. **The M2 done-check:** with the Mac idle past its sleep timer and the screen locked, a phone approval still lands. Run it after 1–3.
