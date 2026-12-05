@@ -163,7 +163,7 @@ test('settings: no-sleep toggles and reports its state; Telegram test ping', asy
   await page.getByRole('button', { name: 'Send a test ping' }).click();
   await expect(page.getByText('Test ping sent. Check Telegram.')).toBeVisible();
   await page.getByLabel(/Pause an unanswered prompt/).fill('91');
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.locator('.form-error')).toContainText('at most 90');
   await page.getByLabel(/Keep the Mac awake/).uncheck();
   await expect(page.getByTestId('keep-awake-state')).toHaveText('Off');

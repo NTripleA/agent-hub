@@ -25,10 +25,13 @@ import { ConflictError, NotFoundError, type ApprovalService, type Via } from './
 import type { HubConfig } from './config.js';
 import type { BoardService } from './boards.js';
 import { CHAT_IMPORT_ROOTS_KEY, ChatConflict, type ChatService } from './chats.js';
-import type { ClientFrame, HubChange, KeepAwakeState, SettingsResponse } from './contract.js';
+import type { AccountsResponse, ClientFrame, DotSettings, HubChange, KeepAwakeState, SettingsResponse } from './contract.js';
+import type { DotService } from './dot.js';
 import type { HandoffService } from './handoffs.js';
 import type { LiveSessions } from './live.js';
 import type { OrchestratorService } from './orchestrator.js';
+import { TELEGRAM_DETAIL_KEY, TELEGRAM_ENABLED_KEY } from './telegram.js';
+import type { UsageService } from './usage.js';
 import { getSetting, setSetting, type Db } from './db.js';
 import type { HubEvents } from './events.js';
 import { CATEGORIES, inboxDetail, listInbox } from './inbox.js';
@@ -64,6 +67,10 @@ export type HttpDeps = {
   watchSessions?: (sessionIds: string[]) => void;
   boards?: BoardService;
   orchestrator?: OrchestratorService;
+  dot?: DotService;
+  usage?: UsageService;
+  /** Login status per agent (Settings, Accounts). */
+  accounts?: () => Promise<AccountsResponse>;
 };
 
 /** Largest chat attachment, as CloudCLI's own upload limit. */
@@ -179,7 +186,12 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
     approvalTimeoutMinutes: getSetting(deps.db, APPROVAL_TIMEOUT_KEY, DEFAULT_APPROVAL_TIMEOUT_MINUTES),
     approvalTimeoutMinutesMax: deps.maxApprovalTimeoutMinutes,
     keepAwake: deps.keepAwake?.state() ?? OFF_STATE,
-    telegram: { configured: deps.telegram?.configured ?? false },
+    telegram: {
+      configured: deps.telegram?.configured ?? false,
+      enabled: getSetting(deps.db, TELEGRAM_ENABLED_KEY, true),
+      detail: getSetting<'titles' | 'minimal'>(deps.db, TELEGRAM_DETAIL_KEY, 'titles'),
+    },
+    dot: deps.dot?.settings() ?? ({ folder: '', model: null, effort: null, quietStart: null, quietEnd: null, morningEnabled: false, morningAt: '07:00', watchedBoards: [] } satisfies DotSettings),
     chatImportRoots: getSetting<string[]>(deps.db, CHAT_IMPORT_ROOTS_KEY, []),
   });
 
@@ -191,7 +203,31 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
         `must be at most ${deps.maxApprovalTimeoutMinutes} (CloudCLI's own timeout minus 30 minutes)`).optional(),
       keepAwake: z.boolean().optional(),
       chatImportRoots: z.array(z.string().min(1).max(1024)).max(50).optional(),
+      telegramEnabled: z.boolean().optional(),
+      telegramDetail: z.enum(['titles', 'minimal']).optional(),
+      dot: z.object({
+        folder: z.string().min(1).max(1024),
+        model: z.string().max(200).nullable(),
+        effort: z.string().max(50).nullable(),
+        quietStart: z.string().max(5).nullable(),
+        quietEnd: z.string().max(5).nullable(),
+        morningEnabled: z.boolean(),
+        morningAt: z.string().max(5),
+        watchedBoards: z.array(z.string().max(200)).max(50),
+      }).partial().strict().optional(),
     }).strict().parse(request.body);
+    if (body.telegramEnabled !== undefined) {
+      setSetting(deps.db, TELEGRAM_ENABLED_KEY, body.telegramEnabled);
+    }
+    if (body.telegramDetail !== undefined) {
+      setSetting(deps.db, TELEGRAM_DETAIL_KEY, body.telegramDetail);
+    }
+    if (body.dot !== undefined) {
+      if (!deps.dot) {
+        throw Object.assign(new Error('Dot is not available here'), { statusCode: 409 });
+      }
+      deps.dot.updateSettings(body.dot as Partial<DotSettings>);
+    }
     if (body.chatImportRoots !== undefined) {
       const roots: string[] = [];
       for (const root of body.chatImportRoots) {
@@ -297,6 +333,7 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
 
   registerChatRoutes(app, deps);
   registerBoardRoutes(app, deps);
+  registerDotRoutes(app, deps);
 
   const serveMedia = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id: mediaId } = id.parse(request.params);
@@ -605,6 +642,61 @@ function registerBoardRoutes(app: FastifyInstance, deps: HttpDeps): void {
       force: z.boolean().default(false),
     }).parse(request.body);
     return boards().orchestrator.send(boardId, body);
+  });
+}
+
+/** Dot, reminders, Usage and Accounts (BUILD-PLAN.md section 3, Dot, Usage, Settings). */
+function registerDotRoutes(app: FastifyInstance, deps: HttpDeps): void {
+  const dot = () => {
+    if (!deps.dot) {
+      throw Object.assign(new Error('Dot is not available here'), { statusCode: 404 });
+    }
+    return deps.dot;
+  };
+  const attachment = z.object({ path: z.string().min(1).max(2048), name: z.string().max(300), mimeType: z.string().max(200), size: z.number().int().min(0) });
+
+  app.get('/api/dot', async () => dot().view());
+
+  app.post('/api/dot/messages', async (request) => {
+    const body = z.object({ content: z.string().trim().min(1).max(100_000), attachments: z.array(attachment).max(10).default([]), force: z.boolean().default(false) })
+      .parse(request.body);
+    return dot().send(body);
+  });
+
+  /** Runs the morning check now (it also runs by itself at its time). */
+  app.post('/api/dot/morning-check', async () => {
+    if (!dot().sessionId()) {
+      throw Object.assign(new Error('Talk to Dot once first; the morning check continues that chat.'), { statusCode: 409 });
+    }
+    return dot().morningCheck();
+  });
+
+  app.get('/api/schedules', async () => dot().reminders());
+
+  app.post('/api/schedules', async (request) => {
+    const body = z.object({ text: z.string().trim().min(1).max(300), at: z.iso.datetime({ offset: true }), repeat: z.enum(['daily', 'weekdays', 'weekly']).nullable().default(null) })
+      .parse(request.body);
+    return dot().addReminder(body, 'user');
+  });
+
+  app.delete('/api/schedules/:id', async (request) => {
+    dot().cancelReminder(z.object({ id: z.string().min(1).max(200) }).parse(request.params).id);
+    return { ok: true };
+  });
+
+  app.get('/api/usage', async (request) => {
+    if (!deps.usage) {
+      throw Object.assign(new Error('usage is not available here'), { statusCode: 404 });
+    }
+    const { period, refresh } = z.object({ period: z.enum(['week', 'month']).default('week'), refresh: z.enum(['1', '0']).default('0') }).parse(request.query);
+    return deps.usage.usage(period, refresh === '1');
+  });
+
+  app.get('/api/accounts', async () => {
+    if (!deps.accounts) {
+      throw Object.assign(new Error('accounts are not available here'), { statusCode: 404 });
+    }
+    return deps.accounts();
   });
 }
 

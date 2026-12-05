@@ -3,7 +3,7 @@
 Agent Hub's web app. A static Next.js export that hub-helper serves on its own origin (BUILD-PLAN.md section 1, "Hosting the UI").
 It only talks to hub-helper, never to CloudCLI.
 
-As of M4:
+As of M5:
 
 - **Inbox** (designs `Inbox`, `InboxPhone`): approvals with the exact input, reviews with an audio player (waveform, seeking by
   `Range`), questions. Approve, send back with feedback, snooze. Live updates over `/api/events`.
@@ -18,7 +18,12 @@ As of M4:
   drop (only the hub moves cards into Picked up); a card drawer to edit title, description, stages and dependencies, move it, open
   its worker's session, and see what happened; board settings (instructions, context files, decisions, agents and models by role,
   plan-limit policy, workers at once, upload scripts, archive). Phone: columns as tabs, the orchestrator full screen.
-- Dot and Usage are placeholders until M5.
+- **Dot** (design `Main`, M5): Dot's chat and "Dot's work" (needs you, working, reminders you can add or cancel, done today).
+  Phone: the chat, with the work panel full screen.
+- **Usage** (design `Usage`, M5): each plan's windows with reset times, API keys (not connected), and where it went this week or
+  month.
+- **Settings**: also Telegram on/off and detail level, Dot (folder, model, quiet hours, morning summary, watched boards), and Accounts.
+- The phone tab bar: Dot, Chats, Board, Inbox, Settings (Usage is linked from Settings).
 
 ## Develop
 

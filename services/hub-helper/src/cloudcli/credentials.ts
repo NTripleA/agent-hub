@@ -58,6 +58,8 @@ export type CloudCliIdentity = {
   hubMcpToken: string | null;
   envPath: string;
   envModifiedAt: number;
+  /** CloudCLI's database, opened read-only when hub-helper needs a fact the API doesn't give (signing secret, transcript paths). */
+  dbPath: string;
 };
 
 const base64url = (input: Buffer | string) => Buffer.from(input).toString('base64url');
@@ -139,6 +141,7 @@ export function loadCloudCliIdentity(envPath: string): CloudCliIdentity {
       hubMcpToken: env.HUB_MCP_TOKEN && env.HUB_MCP_TOKEN.length >= 32 ? env.HUB_MCP_TOKEN : null,
       envPath,
       envModifiedAt,
+      dbPath,
     };
   } catch (error) {
     if (error instanceof StartupError) {

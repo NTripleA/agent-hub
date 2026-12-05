@@ -105,7 +105,8 @@ export type SettingsResponse = {
   chatImportRoots: string[];
   approvalTimeoutMinutesMax: number;
   keepAwake: KeepAwakeState;
-  telegram: { configured: boolean };
+  telegram: { configured: boolean; enabled: boolean; detail: 'titles' | 'minimal' };
+  dot: DotSettings;
 };
 
 export type HealthResponse = {
@@ -335,6 +336,70 @@ export type CardEvent = { id: number; at: string; actor: 'user' | 'orchestrator'
 
 export type BoardResponse = { board: BoardDetail; cards: CardView[] };
 
+// ── Dot (M5) ────────────────────────────────────────────────────────────────
+
+export type Repeat = 'daily' | 'weekdays' | 'weekly';
+
+export type ReminderView = { id: string; text: string; dueAt: string; repeat: Repeat | null; createdBy: 'user' | 'dot' | 'orchestrator'; deferredByQuietHours: boolean };
+
+export type DotSettings = {
+  /** Dot's own folder (its memory lives there as plain files). */
+  folder: string;
+  model: string | null;
+  effort: string | null;
+  /** Local "HH:MM"; null means no quiet hours. */
+  quietStart: string | null;
+  quietEnd: string | null;
+  morningEnabled: boolean;
+  morningAt: string;
+  /** Empty: every board. */
+  watchedBoards: string[];
+};
+
+export type DotView = {
+  sessionId: string | null;
+  settings: DotSettings;
+  /** "Watching 2 boards · next check 7:00 AM". */
+  statusLine: string;
+  nextCheckAt: string | null;
+  watchedBoards: Array<{ id: string; name: string }>;
+  needsYou: Array<{ id: string; title: string; subtitle: string | null; status: 'open' | 'snoozed'; snoozedUntil: string | null; createdAt: string }>;
+  working: Array<{ cardId: string; key: string; title: string; boardId: string; boardName: string; agent: Agent | null; stageStartedAt: string | null }>;
+  scheduled: ReminderView[];
+  doneToday: Array<{ kind: 'card' | 'item' | 'reminder'; id: string; title: string; at: string }>;
+};
+
+// ── Usage (M5) ──────────────────────────────────────────────────────────────
+
+export type PlanWindow = { label: string; percent: number | null; resetsAt: string | null };
+
+export type PlanUsage = {
+  source: 'claude_plan' | 'codex_plan';
+  label: string;
+  /** ok: fresh. stale: the newest reading is older than 6 h (Codex: from its last run). unavailable: see reason. */
+  status: 'ok' | 'stale' | 'unavailable';
+  plan: string | null;
+  asOf: string | null;
+  windows: PlanWindow[];
+  reason: string | null;
+};
+
+export type UsageRow = { key: string; label: string; claudeTokens: number; codexTokens: number; claudeShare: number | null; codexShare: number | null };
+
+export type UsageResponse = {
+  plans: PlanUsage[];
+  period: 'week' | 'month';
+  /** Token shares among sessions run through Agent Hub: estimates, not what the plans count. */
+  rows: UsageRow[];
+  totals: { claudeTokens: number; codexTokens: number };
+  apiSpend: { status: 'not_connected'; reason: string };
+  updatedAt: string;
+};
+
+export type AccountsResponse = {
+  agents: Array<{ agent: Agent; label: string; installed: boolean; version: string | null; billedTo: string; detail: string | null; known: boolean }>;
+};
+
 /** Messages on `WS /api/events`. Payloads carry ids only; clients refetch. */
 export type HubChange =
   | { type: 'hello'; openCount: number }
@@ -342,6 +407,7 @@ export type HubChange =
   | { type: 'inbox.changed'; id: string; openCount: number }
   | { type: 'card.changed'; id: string }
   | { type: 'board.changed'; id: string }
+  | { type: 'dot.changed' }
   | { type: 'thread.changed'; id: string }
   | { type: 'settings.changed' }
   | { type: 'chats.changed' }

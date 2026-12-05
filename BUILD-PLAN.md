@@ -1183,3 +1183,88 @@ reason})`. The hub builds the command itself and runs it once you approve, as in
 - **Live:** a Codex chat (`gpt-6-luna`) asked to install `left-pad@1.3.0`. The hub ran
   `npm install --save-exact --ignore-scripts left-pad@1.3.0` (exit 0); `node_modules/left-pad` and `package.json` have it. The test
   project was archived and its folder removed.
+
+
+## 17. M5 status (2026-12-05)
+
+**Built:**
+
+- **hub-helper:**
+  - `src/dot.ts`;
+  - `src/usage.ts`;
+  - Dot's tools in `mcp.ts`: `board_status`, `list_inbox`, `schedule_reminder`, `list_reminders`, `cancel_reminder`, plus the board tools
+    with a board name or prefix;
+  - Telegram on/off and detail level;
+  - migration `005_dot_usage.sql`, which rebuilds the empty `schedules` table so a reminder doesn't need Dot's chat to exist.
+- **hub-ui:** the Dot screen, the Usage screen, Settings (Telegram, Dot, Accounts, a link to Usage), and Dot in the phone tab bar.
+
+**API:**
+
+- `GET /api/dot`, `POST /api/dot/messages`, `POST /api/dot/morning-check`;
+- `GET/POST /api/schedules`, `DELETE /api/schedules/:id`;
+- `GET /api/usage?period=week|month[&refresh=1]`;
+- `GET /api/accounts`;
+- `PATCH /api/settings` also takes `telegramEnabled`, `telegramDetail` and `dot`.
+
+**Dot:**
+
+- **Its chat.** A Claude chat in its own folder (default `~/.agent-hub/dot`, created with a `MEMORY.md`). It starts with your first
+  message on the Dot screen.
+- **Context on every message.** The time and time zone, quiet hours, the watched boards (counts, and what waits on you), open inbox
+  items, and reminders. The UI hides this block.
+- **Pre-allowed tools:** its own file tools (`Read`, `Write`, `Edit`, …, for its memory), and the hub tools above. Everything else
+  asks.
+- **Reminders.**
+  - Dot sets them through `schedule_reminder`, and you can add them on the Dot screen; they can repeat daily, on weekdays or weekly.
+  - They fire as a Telegram ping and show on the Dot screen. They don't start a Dot turn.
+  - Inside quiet hours (default 22:00–07:00) a reminder is held until the quiet hours end, and Dot's context says so.
+- **Morning summary.**
+  - It runs once a day at its time (default 07:00), or later that day if the Mac was asleep, but only after you've started talking to
+    Dot.
+  - The hub sends Dot the overnight card moves and reports from the watched boards, plus inbox counts, and Dot writes the summary.
+  - A Telegram ping says it's ready, unless it runs inside quiet hours.
+  - "Run it now" in Settings runs it at once.
+- **Folder.** Dot's folder can't change while Dot has a chat; move its files first.
+
+**Usage:**
+
+- **Claude plan.** hub-helper calls the Agent SDK's `usage_EXPERIMENTAL_…` with a prompt that never sends a turn. It uses the SDK
+  CloudCLI installed in this repo (0.3.311), passes `USER` and `HOME` so the Keychain login works under launchd, and closes the CLI
+  process afterwards. Readings are cached for 5 minutes. Any failure shows "unavailable" with the reason.
+- **ChatGPT plan.** `rate_limits` from the newest `~/.codex/sessions/**` file, "stale" after 6 h.
+- **Where it went.** Tokens per board, Dot and chats, over 7 or 30 days, among sessions run through the hub:
+  - Claude counts input + cache writes + output per assistant message, once per message id;
+  - Codex counts the growth of `total_token_usage`;
+  - CloudCLI's session ids differ from the CLIs' transcript ids, so the transcript is found through CloudCLI's database
+    (`sessions.jsonl_path` / `provider_session_id`, read-only, as hub-helper already reads it for the signing secret);
+  - archived boards are labelled.
+- **API spend:** "not connected".
+- Readings are kept in `usage_snapshots` for 30 days. The `session_usage` table wasn't needed.
+
+**Verified:**
+
+- **Unit tests:** 115 for hub-helper, 10 of them for M5. They cover:
+  - Dot's folder, context and history;
+  - reminders (firing, quiet hours, repeating, cancelling);
+  - the morning check (once a day, only after you've talked to Dot, no ping in quiet hours);
+  - Dot-only tools and board tools by name;
+  - Telegram on/off and minimal detail;
+  - the ChatGPT plan (ok, stale, unavailable) and the Claude plan (ok, unavailable, cached);
+  - token counting and shares;
+  - the id mapping;
+  - HTTP.
+- **Browser tests:** 32, passing 3 runs in a row.
+- **Live, through the running service:**
+  - **Usage:** both plans read correctly: the Claude plan's session and weekly windows, and the ChatGPT plan's weekly window. "Where it went"
+    showed this week's real shares.
+  - **Dot (Haiku, a throwaway folder):** it set a reminder, read the board status and inbox, and wrote "likes short answers" to its
+    `MEMORY.md`, with no permission prompts. The reminder came due inside quiet hours and was held until 07:00 with no ping. The
+    morning summary ran and wrote a summary, with no ping.
+  - **Reset:** Dot was reset afterwards (its settings, chat link and test reminders cleared; the test project archived and its folder
+    removed), so your Dot starts fresh.
+- **Database backup:** `~/.agent-hub/hub.db` was backed up to `hub.db.bak-pre-m5` before the migration.
+
+**Not done:**
+
+- API keys and API spend (deferred, as planned).
+- Telegram buttons (D4: not now).

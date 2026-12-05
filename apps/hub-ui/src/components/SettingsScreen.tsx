@@ -6,7 +6,9 @@
  */
 import { useEffect, useState } from 'react';
 
-import type { HealthResponse, SettingsResponse } from '@contract';
+import Link from 'next/link';
+
+import type { AccountsResponse, BoardSummary, CatalogResponse, DotSettings, HealthResponse, SettingsResponse } from '@contract';
 import { api, errorMessage } from '@/lib/api';
 import { useHubRefresh } from '@/lib/events';
 
@@ -19,6 +21,10 @@ export function SettingsScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [newRoot, setNewRoot] = useState('');
+  const [accounts, setAccounts] = useState<AccountsResponse | null>(null);
+  const [boards, setBoards] = useState<BoardSummary[]>([]);
+  const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
+  const [dotDraft, setDotDraft] = useState<DotSettings | null>(null);
 
   const [version, setVersion] = useState(0);
 
@@ -43,6 +49,16 @@ export function SettingsScreen() {
     };
   }, [version]);
   useHubRefresh(() => setVersion((value) => value + 1));
+
+  useEffect(() => {
+    let current = true;
+    api.accounts().then((next) => { if (current) { setAccounts(next); } }, () => undefined);
+    api.boards().then((next) => { if (current) { setBoards(next); } }, () => undefined);
+    api.catalog().then((next) => { if (current) { setCatalog(next); } }, () => undefined);
+    return () => {
+      current = false;
+    };
+  }, []);
 
   const run = async (label: string, work: () => Promise<string | null>) => {
     setBusy(label);
@@ -144,9 +160,51 @@ export function SettingsScreen() {
           ) : (
             <span className="hint">Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to services/hub-helper/.env, then restart hub-helper.</span>
           )}
+          {settings.telegram.configured ? (
+            <>
+              <label className="toggle">
+                <input type="checkbox" checked={settings.telegram.enabled} disabled={busy !== null}
+                  onChange={(event) => {
+                    const enabled = event.target.checked;
+                    const before = settings;
+                    // Show the change at once; the server's answer (or the error) settles it.
+                    setSettings({ ...settings, telegram: { ...settings.telegram, enabled } });
+                    void run('tg', async () => {
+                      try {
+                        setSettings(await api.updateSettings({ telegramEnabled: enabled }));
+                      } catch (failure) {
+                        setSettings(before);
+                        throw failure;
+                      }
+                      return null;
+                    });
+                  }} />
+                <span>Send Telegram pings</span>
+              </label>
+              <div className="field-row">
+                <label htmlFor="tg-detail">What a ping says</label>
+                <select id="tg-detail" className="input input-auto" value={settings.telegram.detail} disabled={busy !== null}
+                  onChange={(event) => void run('tg', async () => {
+                    setSettings(await api.updateSettings({ telegramDetail: event.target.value as 'titles' | 'minimal' }));
+                    return null;
+                  })}>
+                  <option value="titles">The title and what’s needed</option>
+                  <option value="minimal">Only what’s needed (no titles)</option>
+                </select>
+              </div>
+            </>
+          ) : null}
           <span className="hint">Pings say what needs you and link here. They never include commands, paths or file contents.</span>
         </div>
       </section>
+
+      <DotSection settings={settings.dot} draft={dotDraft ?? settings.dot} setDraft={setDotDraft} boards={boards} catalog={catalog} busy={busy !== null}
+        onSave={(patch) => void run('dot', async () => {
+          setSettings(await api.updateSettings({ dot: patch }));
+          setDotDraft(null);
+          return 'Saved Dot’s settings.';
+        })}
+        onMorningCheck={() => void run('dot', async () => { await api.morningCheck(); return 'Dot is writing the morning summary. Open Dot to read it.'; })} />
 
       <section className="section" aria-labelledby="chat-folders-title" id="chat-folders">
         <h2 id="chat-folders-title">Chat import folders</h2>
@@ -190,6 +248,25 @@ export function SettingsScreen() {
         </form>
       </section>
 
+      <section className="section" aria-labelledby="accounts">
+        <h2 id="accounts">Accounts</h2>
+        <span className="hint">Read from each CLI’s login. API keys aren’t used yet.</span>
+        {accounts ? (
+          <dl className="kv">
+            {accounts.agents.map((entry) => (
+              <div key={entry.agent} className="kv-pair">
+                <dt>{entry.label}</dt>
+                <dd>
+                  {entry.installed ? `${entry.version ?? 'installed'} · ${entry.billedTo}` : 'not installed'}
+                  {entry.detail ? <span className="muted"> · {entry.detail}</span> : null}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : <p className="muted small">Loading…</p>}
+        <Link href="/usage/">Usage and plan limits</Link>
+      </section>
+
       {health ? (
         <section className="section" aria-labelledby="connection">
           <h2 id="connection">Connection</h2>
@@ -205,5 +282,78 @@ export function SettingsScreen() {
         </section>
       ) : null}
     </main>
+  );
+}
+
+function DotSection({ settings, draft, setDraft, boards, catalog, busy, onSave, onMorningCheck }: {
+  settings: DotSettings; draft: DotSettings; setDraft: (next: DotSettings) => void; boards: BoardSummary[]; catalog: CatalogResponse | null; busy: boolean;
+  onSave: (patch: Partial<DotSettings>) => void; onMorningCheck: () => void;
+}) {
+  const claude = catalog?.agents.find((entry) => entry.agent === 'claude');
+  const efforts = claude?.models.find((model) => model.value === draft.model)?.efforts ?? claude?.models[0]?.efforts ?? [];
+  const set = (patch: Partial<DotSettings>) => setDraft({ ...draft, ...patch });
+  const dirty = JSON.stringify(draft) !== JSON.stringify(settings);
+  return (
+    <section className="section" aria-labelledby="dot-title" id="dot">
+      <h2 id="dot-title">Dot</h2>
+      <div className="field">
+        <label htmlFor="dot-folder" className="label">Folder</label>
+        <input id="dot-folder" className="input input-wide mono" value={draft.folder} onChange={(event) => set({ folder: event.target.value })} />
+        <span className="hint">Dot works here and keeps its memory as files (MEMORY.md). Keep it outside your repos.</span>
+      </div>
+      <div className="field-row wrap">
+        <label htmlFor="dot-model">Model</label>
+        <select id="dot-model" className="input input-auto" value={draft.model ?? ''} onChange={(event) => set({ model: event.target.value || null, effort: null })}>
+          <option value="">default</option>
+          {claude?.models.filter((model) => model.value !== 'default').map((model) => <option key={model.value} value={model.value}>{model.value}</option>)}
+        </select>
+        <label htmlFor="dot-effort">Effort</label>
+        <select id="dot-effort" className="input input-auto" value={draft.effort ?? ''} onChange={(event) => set({ effort: event.target.value || null })}>
+          <option value="">default</option>
+          {efforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}
+        </select>
+      </div>
+      <div className="field-row wrap">
+        <label className="toggle">
+          <input type="checkbox" checked={draft.quietStart !== null} onChange={(event) => set(event.target.checked ? { quietStart: '22:00', quietEnd: '07:00' } : { quietStart: null, quietEnd: null })} />
+          <span>Quiet hours</span>
+        </label>
+        {draft.quietStart !== null ? (
+          <>
+            <label htmlFor="quiet-start" className="visually-hidden">Quiet from</label>
+            <input id="quiet-start" type="time" className="input input-auto" value={draft.quietStart} onChange={(event) => set({ quietStart: event.target.value })} />
+            <span>to</span>
+            <label htmlFor="quiet-end" className="visually-hidden">Quiet until</label>
+            <input id="quiet-end" type="time" className="input input-auto" value={draft.quietEnd ?? '07:00'} onChange={(event) => set({ quietEnd: event.target.value })} />
+          </>
+        ) : null}
+      </div>
+      <span className="hint">No reminder pings during quiet hours; they arrive when the quiet hours end.</span>
+      <div className="field-row wrap">
+        <label className="toggle">
+          <input type="checkbox" checked={draft.morningEnabled} onChange={(event) => set({ morningEnabled: event.target.checked })} />
+          <span>Morning summary at</span>
+        </label>
+        <label htmlFor="morning-at" className="visually-hidden">Morning summary time</label>
+        <input id="morning-at" type="time" className="input input-auto" value={draft.morningAt} disabled={!draft.morningEnabled} onChange={(event) => set({ morningAt: event.target.value })} />
+        <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={onMorningCheck}>Run it now</button>
+      </div>
+      <span className="hint">Once a day Dot reads what happened on your boards overnight and writes you a short summary (one Claude turn). It starts after you’ve talked to Dot once.</span>
+      {boards.length > 0 ? (
+        <fieldset className="field deps">
+          <legend className="label">Boards Dot watches <span className="muted">· none ticked means all</span></legend>
+          {boards.map((board) => (
+            <label key={board.id} className="toggle small">
+              <input type="checkbox" checked={draft.watchedBoards.includes(board.id)}
+                onChange={(event) => set({ watchedBoards: event.target.checked ? [...draft.watchedBoards, board.id] : draft.watchedBoards.filter((id) => id !== board.id) })} />
+              <span>{board.name}</span>
+            </label>
+          ))}
+        </fieldset>
+      ) : null}
+      <div className="buttons">
+        <button type="button" className="btn btn-secondary" disabled={busy || !dirty} onClick={() => onSave(draft)}>Save Dot settings</button>
+      </div>
+    </section>
   );
 }

@@ -4,7 +4,7 @@
  * on another site can't approve anything (BUILD-PLAN.md section 1).
  */
 import type {
-  Agent, ApiError, AttachmentRecord, BoardDetail, BoardResponse, BoardSummary, CardColumn, CardEvent, CardView, CatalogResponse, ChatHistory,
+  AccountsResponse, Agent, ApiError, AttachmentRecord, DotSettings, DotView, ReminderView, Repeat, UsageResponse, BoardDetail, BoardResponse, BoardSummary, CardColumn, CardEvent, CardView, CatalogResponse, ChatHistory,
   ChatListResponse, ChatView, HandoffView, HealthResponse, InboxCategory, InboxDetail, InboxListResponse, Peaks, RoleConfig, ScheduledView, Selection,
   SettingsResponse, StageRole,
 } from '@contract';
@@ -65,8 +65,10 @@ export const api = {
   snooze: (id: string, until: Date) => request<{ ok: true }>('POST', `/api/inbox/${encodeURIComponent(id)}/snooze`, { until: until.toISOString() }),
   peaks: (mediaId: string, signal?: AbortSignal) => request<Peaks>('GET', `/api/media/${encodeURIComponent(mediaId)}/peaks`, undefined, signal),
   settings: () => request<SettingsResponse>('GET', '/api/settings'),
-  updateSettings: (patch: { approvalTimeoutMinutes?: number; keepAwake?: boolean; chatImportRoots?: string[] }) =>
-    request<SettingsResponse>('PATCH', '/api/settings', patch),
+  updateSettings: (patch: {
+    approvalTimeoutMinutes?: number; keepAwake?: boolean; chatImportRoots?: string[]; telegramEnabled?: boolean; telegramDetail?: 'titles' | 'minimal';
+    dot?: Partial<DotSettings>;
+  }) => request<SettingsResponse>('PATCH', '/api/settings', patch),
   testTelegram: () => request<{ sent: boolean; error: string | null }>('POST', '/api/settings/telegram/test'),
   health: () => request<HealthResponse>('GET', '/api/health'),
 
@@ -110,6 +112,16 @@ export const api = {
   cardEvents: (id: string, signal?: AbortSignal) => request<CardEvent[]>('GET', `/api/cards/${encodeURIComponent(id)}/events`, undefined, signal),
   messageOrchestrator: (boardId: string, content: string, attachments: AttachmentRecord[], force = false) =>
     request<{ sessionId: string }>('POST', `/api/boards/${encodeURIComponent(boardId)}/orchestrator`, { content, attachments, force }),
+
+  // ── Dot, Usage, Accounts ──
+  dot: (signal?: AbortSignal) => request<DotView>('GET', '/api/dot', undefined, signal),
+  messageDot: (content: string, attachments: AttachmentRecord[]) => request<{ sessionId: string }>('POST', '/api/dot/messages', { content, attachments }),
+  morningCheck: () => request<{ sessionId: string }>('POST', '/api/dot/morning-check'),
+  addReminder: (text: string, at: Date, repeat: Repeat | null) => request<ReminderView>('POST', '/api/schedules', { text, at: at.toISOString(), repeat }),
+  cancelReminder: (id: string) => request<{ ok: true }>('DELETE', `/api/schedules/${encodeURIComponent(id)}`),
+  usage: (period: 'week' | 'month', refresh = false, signal?: AbortSignal) =>
+    request<UsageResponse>('GET', `/api/usage?period=${period}${refresh ? '&refresh=1' : ''}`, undefined, signal),
+  accounts: (signal?: AbortSignal) => request<AccountsResponse>('GET', '/api/accounts', undefined, signal),
 
   /** Sends the file as the raw body; hub-helper hands it to CloudCLI's attachment store. */
   upload: async (file: File): Promise<AttachmentRecord> => {

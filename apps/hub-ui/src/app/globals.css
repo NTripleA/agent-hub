@@ -525,6 +525,52 @@ fieldset.field { border: 0; margin: 0; padding: 0; }
   .drawer { width: 100%; border-left: 0; }
 }
 
+
+/* ── Dot (design: Main) ────────────────────────────────────────────────── */
+.dot { display: grid; grid-template-columns: minmax(0, 1fr) 340px; height: 100vh; height: 100dvh; }
+.dot-chat { min-width: 0; display: flex; flex-direction: column; overflow: hidden; border-right: 1px solid var(--line); position: relative; }
+.dot-status { position: absolute; right: 16px; top: 18px; }
+.dot-work { overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 18px; }
+.dot-work-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dot-work-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.dw-section { display: flex; flex-direction: column; gap: 6px; }
+.dw-section h3 { margin: 0; font-size: 12px; color: var(--muted); font-weight: 500; }
+.dw-row {
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line);
+  color: var(--text); text-decoration: none;
+}
+a.dw-row:hover { border-color: var(--border-strong); }
+.dw-title { font-size: 13px; overflow-wrap: anywhere; }
+.dw-section > .link-btn, .dw-reminder .link-btn { align-self: flex-start; }
+.dw-add { display: flex; flex-direction: column; gap: 6px; }
+.input-auto { width: auto; }
+.field-row.wrap { flex-wrap: wrap; }
+.kv-pair { display: contents; }
+
+/* ── Usage (design: Usage) ─────────────────────────────────────────────── */
+.usage-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.usage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.usage-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.usage-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.usage-card-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.usage-window { display: flex; flex-direction: column; gap: 4px; }
+.usage-window-head { display: flex; justify-content: space-between; font-size: 13px; }
+.usage-bar { height: 6px; border-radius: 3px; background: var(--chip); overflow: hidden; }
+.usage-bar > i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.usage-bar.high > i { background: var(--warn); }
+.usage-table { display: flex; flex-direction: column; gap: 4px; }
+.usage-row { display: grid; grid-template-columns: minmax(140px, 2fr) repeat(3, minmax(90px, 1fr)); gap: 8px; font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.usage-headrow { font-size: 12px; color: var(--muted); font-weight: 500; }
+
+@media (max-width: 899px) {
+  .dot { grid-template-columns: minmax(0, 1fr); }
+  body:not([data-fullscreen]) .dot { height: calc(100dvh - 60px - env(safe-area-inset-bottom)); }
+  .dot-chat { border-right: 0; }
+  .dot-status { display: none; }
+  .dot-work { height: 100dvh; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
+  .usage-row { grid-template-columns: minmax(110px, 2fr) repeat(3, minmax(64px, 1fr)); font-size: 12px; }
+}
+
 /* Phone tab bar (below 900 px). */
 .tabbar { display: none; }
 @media (max-width: 899px) {

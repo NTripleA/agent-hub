@@ -15,6 +15,7 @@ import { loadConfig } from './config.js';
 import { getSetting, openDb, setSetting } from './db.js';
 import { HubEvents } from './events.js';
 import { Dispatcher } from './dispatcher.js';
+import { DotService } from './dot.js';
 import { HandoffService } from './handoffs.js';
 import { APPROVAL_TIMEOUT_KEY, createHttpServer, DEFAULT_APPROVAL_TIMEOUT_MINUTES } from './http.js';
 import { KEEP_AWAKE_KEY, KeepAwake, keepAwakeDefault } from './keep-awake.js';
@@ -26,6 +27,7 @@ import { McpEndpoint } from './mcp.js';
 import { OrchestratorService } from './orchestrator.js';
 import { TelegramNotifier } from './telegram.js';
 import { ThreadService } from './threads.js';
+import { cloudcliTranscripts, UsageService } from './usage.js';
 
 async function main(): Promise<void> {
   const log = createLogger();
@@ -71,14 +73,19 @@ async function main(): Promise<void> {
       return row ? (JSON.parse(row.scripts) as string[]) : [];
     },
   });
-  const mcp = new McpEndpoint({ db, approvals, threads, notifier, events, boards });
+  const mcpDeps = { db, approvals, threads, notifier, events, boards, dot: undefined as DotService | undefined };
+  const mcp = new McpEndpoint(mcpDeps);
   const live = new LiveSessions(socket);
   let orchestrator: OrchestratorService | null = null;
+  let dot: DotService | null = null;
   const chats = new ChatService({
     db, rest, channel: socket, threads, live, events, log, looseRoot: path.join(config.dataDir, 'loose'),
-    prefixFor: (threadId) => orchestrator?.prefixFor(threadId) ?? null,
+    prefixFor: (threadId) => orchestrator?.prefixFor(threadId) ?? dot?.prefixFor(threadId) ?? null,
   });
   orchestrator = new OrchestratorService(boards, threads, chats);
+  dot = new DotService({ db, threads, chats, boards, notifier, events, log, dataDir: config.dataDir });
+  const usage = new UsageService({ db, log, transcripts: cloudcliTranscripts(identity.dbPath) });
+  mcpDeps.dot = dot;
   dispatcher = new Dispatcher({ db, boards, threads, channel: socket, live, rest, events, notifier, log });
   const handoffs = new HandoffService({
     db, threads, channel: socket, live, events, log,
@@ -102,7 +109,7 @@ async function main(): Promise<void> {
     configured: notifier.configured,
     test: async () => {
       const dedupeKey = `test:${Date.now()}`;
-      await notifier.notify({ dedupeKey, targetKind: 'inbox_item', targetId: 'test', title: 'Test ping', need: 'Telegram is set up. No action needed.' });
+      await notifier.notify({ dedupeKey, targetKind: 'inbox_item', targetId: 'test', title: 'Test ping', need: 'Telegram is set up. No action needed.', force: true });
       const row = db.prepare('SELECT status, error FROM notifications WHERE dedupe_key = ?').get(dedupeKey) as { status: string; error: string | null } | undefined;
       return { sent: row?.status === 'sent', error: row?.status === 'sent' ? null : row?.error ?? 'not sent' };
     },
@@ -111,7 +118,18 @@ async function main(): Promise<void> {
   const app = await createHttpServer({
     config: { ...config, mcpToken }, db, approvals, threads, mcp, events, log, maxApprovalTimeoutMinutes: maxTimeout,
     peaks, keepAwake, telegram, uiDir: config.uiDir, chats, handoffs, live, watchSessions: (sessionIds) => socket.subscribe(sessionIds),
-    boards, orchestrator,
+    boards, orchestrator, dot, usage,
+    accounts: async () => {
+      const catalog = await chats.catalog();
+      const versions = await Promise.all((['claude', 'codex'] as const).map((agent) => rest.authStatus(agent).catch(() => null)));
+      return {
+        agents: catalog.agents.map((entry, index) => ({
+          agent: entry.agent, label: entry.label, installed: versions[index]?.installed ?? false,
+          version: (versions[index] as { installedVersion?: string } | null)?.installedVersion ?? null,
+          billedTo: entry.billedTo.label, detail: entry.billedTo.detail, known: entry.billedTo.known,
+        })),
+      };
+    },
     health: () => ({
       ok: true,
       cloudcli: {
@@ -130,11 +148,13 @@ async function main(): Promise<void> {
   socket.start();
   approvals.start();
   dispatcher.start();
+  dot.start();
   log.info('hub-helper listening', { url: `http://${config.host}:${config.port}`, approvalTimeoutMinutes: getSetting(db, APPROVAL_TIMEOUT_KEY, DEFAULT_APPROVAL_TIMEOUT_MINUTES) });
 
   const shutdown = async (signal: string) => {
     log.info('shutting down', { signal });
     dispatcher?.stop();
+    dot?.stop();
     approvals.stop();
     keepAwake.stop();
     socket.stop();

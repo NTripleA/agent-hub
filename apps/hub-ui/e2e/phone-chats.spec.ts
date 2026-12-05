@@ -82,3 +82,14 @@ test('phone: the board as column tabs; a card opens full screen and moves with b
   await page.getByRole('button', { name: 'Board', exact: true }).tap();
   await expect(page.locator('nav.tabbar')).toBeVisible();
 });
+
+test('phone: Dot is the first tab; its work panel opens full screen', async ({ page }) => {
+  await page.goto('/dot/');
+  await expect(page.locator('nav.tabbar').getByRole('link', { name: 'Dot' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('complementary', { name: 'Dot\'s work' })).toBeHidden();
+  await page.getByRole('button', { name: 'Dot’s work' }).tap();
+  await expect(page.getByRole('complementary', { name: 'Dot\'s work' })).toBeVisible();
+  await expect(page.locator('nav.tabbar')).toBeHidden();
+  await page.getByRole('button', { name: 'Back to Dot' }).tap();
+  await expect(page.locator('nav.tabbar')).toBeVisible();
+});

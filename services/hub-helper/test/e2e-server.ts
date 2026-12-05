@@ -40,6 +40,7 @@ import type { CloudCliEvent } from '../src/cloudcli/socket.js';
 import { openDb, type Db } from '../src/db.js';
 import { HubEvents } from '../src/events.js';
 import { Dispatcher } from '../src/dispatcher.js';
+import { DotService } from '../src/dot.js';
 import { HandoffService } from '../src/handoffs.js';
 import { createHttpServer } from '../src/http.js';
 import { LiveSessions } from '../src/live.js';
@@ -47,6 +48,7 @@ import { McpEndpoint } from '../src/mcp.js';
 import { OrchestratorService } from '../src/orchestrator.js';
 import { findFfmpeg, PeaksService } from '../src/peaks.js';
 import { ThreadService } from '../src/threads.js';
+import { UsageService } from '../src/usage.js';
 import { addHubSession, FakeChannel, FakeCloudCli, RecordingNotifier, silentLog } from './helpers.js';
 
 const port = Number(process.env.E2E_PORT ?? 3199);
@@ -93,6 +95,8 @@ type World = {
   boards: BoardService;
   dispatcher: Dispatcher;
   orchestrator: OrchestratorService;
+  dot: DotService;
+  usage: UsageService;
 };
 
 /** Seeded chats: a Claude chat with history in the repo, a Codex chat there too, and one in a plain folder. */
@@ -148,10 +152,20 @@ function build(): World {
   const live = new LiveSessions(channel);
   fs.rmSync(loose, { recursive: true, force: true });
   let orchestrator: OrchestratorService | null = null;
+  let dot: DotService | null = null;
   const chats = new ChatService({
-    db, rest: cloud, channel, threads, live, events, log: silentLog, looseRoot: loose, prefixFor: (threadId) => orchestrator?.prefixFor(threadId) ?? null,
+    db, rest: cloud, channel, threads, live, events, log: silentLog, looseRoot: loose,
+    prefixFor: (threadId) => orchestrator?.prefixFor(threadId) ?? dot?.prefixFor(threadId) ?? null,
   });
   orchestrator = new OrchestratorService(boards, threads, chats);
+  fs.rmSync(path.join(work, 'data'), { recursive: true, force: true });
+  dot = new DotService({ db, threads, chats, boards, notifier, events, log: silentLog, dataDir: path.join(work, 'data') });
+  (mcp as unknown as { deps: { dot: DotService } }).deps.dot = dot;
+  // Plan usage is canned: tests never start the Claude SDK or read ~/.codex.
+  const usage = new UsageService({ db, log: silentLog, codexFile: () => null, transcripts: { claude: () => null, codex: () => null },
+    claudeUsage: async () => ({ subscription_type: 'pro', rate_limits_available: true, rate_limits: {
+      five_hour: { utilization: 62, resets_at: new Date(Date.now() + 2.2 * 3_600_000).toISOString() },
+      seven_day: { utilization: 84, resets_at: new Date(Date.now() + 4 * 86_400_000).toISOString() } } }) });
   dispatcher = new Dispatcher({ db, boards, threads, channel, live, rest: cloud, events, notifier, log: silentLog });
   dispatcher.start();
   const handoffs = new HandoffService({
@@ -183,7 +197,7 @@ function build(): World {
   addHubSession(db, { sessionId: 'claude-1', agent: 'claude', folder: work, hubRef: 'hub_claude' });
   addHubSession(db, { sessionId: 'codex-1', agent: 'codex', folder: work, hubRef: 'hub_codex' });
   addHubSession(db, { sessionId: 'claude-2', agent: 'claude', folder: work, hubRef: 'hub_review' });
-  return { db, channel, notifier, service, mcp, actions, keepAwake: false, cloud, live, chats, handoffs, threads, boards, dispatcher: dispatcher!, orchestrator };
+  return { db, channel, notifier, service, mcp, actions, keepAwake: false, cloud, live, chats, handoffs, threads, boards, dispatcher: dispatcher!, orchestrator, dot, usage };
 }
 
 world = build();
@@ -208,6 +222,12 @@ const app = await createHttpServer({
   get live() { return world.live; },
   get boards() { return world.boards; },
   get orchestrator() { return world.orchestrator; },
+  get dot() { return world.dot; },
+  get usage() { return world.usage; },
+  accounts: async () => ({ agents: [
+    { agent: 'claude', label: 'Claude Code', installed: true, version: '2.1.333', billedTo: 'Claude account', detail: 'CloudCLI couldn\'t confirm the login, so the plan isn\'t shown.', known: false },
+    { agent: 'codex', label: 'Codex', installed: true, version: '0.173.0', billedTo: 'ChatGPT plan', detail: 'me@example.com', known: true },
+  ] }),
   watchSessions: (ids: string[]) => world.channel.subscribe(ids),
   events,
   log: silentLog,

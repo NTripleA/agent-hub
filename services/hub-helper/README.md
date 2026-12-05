@@ -3,7 +3,7 @@
 Agent Hub's local service. It owns the state CloudCLI doesn't have and talks to CloudCLI for everything else.
 See `../../BUILD-PLAN.md` for the design.
 
-As of M4 it does:
+As of M5 it does:
 
 - the approval flow: live prompts, the timed interrupt, approve and continue the same session, one-time grants;
 - Codex approvals: allowlisted commands only, run by the hub;
@@ -26,6 +26,13 @@ As of M4 it does:
   Inbox before building; each board has an orchestrator (a Claude thread with board tools) that plans cards;
 - git for Codex workers: Codex's sandbox can't write `.git`, so the hub puts the folder on the card's branch before a Codex build
   and commits Codex's changes on that branch when it reports done or right before an approved push. Pushing still waits for you.
+
+- Codex installs (requested 2026-12-05): `request_install` with exact versions; the hub builds and runs the install once you approve;
+- Dot (M5): a long-lived Claude chat in `~/.agent-hub/dot`, its memory as files there; reminders (Telegram pings outside quiet
+  hours); a daily morning summary once you've talked to Dot; tools for reminders, the inbox, board status and the boards by name;
+- Usage (M5): the Claude plan through the Agent SDK's usage call (no turn sent; the SDK is the one CloudCLI installed in this repo),
+  the ChatGPT plan from the newest Codex session file, and token shares per board from the transcripts of hub sessions;
+- Settings (M5): Telegram on/off and detail level, Dot, and read-only accounts.
 
 Chat modes: Claude offers "Ask before acting" (`default`), "Accept edits" and "Plan only"; Codex offers "Work in this folder"
 (`acceptEdits`). Claude's `auto` and `bypassPermissions` skip the permission callback, and Codex's `default` can't ask live, so
@@ -152,6 +159,8 @@ Pings carry a title, what's needed and a tailnet link. They never contain comman
 | `src/dispatcher.ts` | starts workers on Ready cards and decides what happens when their turn ends |
 | `src/orchestrator.ts` | a board's orchestrator thread and the board context on its messages |
 | `src/git.ts` | the branch and commit steps the hub does for Codex workers |
+| `src/dot.ts` | Dot: its chat, context, reminders, quiet hours, morning check, the Dot screen's data |
+| `src/usage.ts` | plan limits (Claude SDK, Codex session files) and token shares per board |
 | `src/contract.ts` | API response types, shared with hub-ui |
 | `src/keep-awake.ts` | the no-sleep setting |
 | `src/service.ts` | launchd install |

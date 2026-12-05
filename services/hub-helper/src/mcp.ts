@@ -19,6 +19,7 @@ import { NotApprovableError } from './approvals/approvable.js';
 import type { ApprovalService } from './approvals/service.js';
 import { STAGE_ROLES, type BoardService } from './boards.js';
 import type { CardView } from './contract.js';
+import type { DotService } from './dot.js';
 import { iso, newId, type Clock, type Db } from './db.js';
 import type { HubEvents } from './events.js';
 import { mimeFor } from './media.js';
@@ -31,6 +32,7 @@ type JsonRpcRequest = { jsonrpc: '2.0'; id?: string | number | null; method: str
 type JsonRpcResponse = { jsonrpc: '2.0'; id: string | number | null; result?: unknown; error?: { code: number; message: string } };
 
 const hubRef = z.string().min(1).describe('Your hub_ref, from the first message of this session.');
+const boardName = z.string().max(100).optional().describe('Dot only: the board\'s name or card prefix. Orchestrators leave it out.');
 
 const TOOLS = {
   request_approval: {
@@ -73,11 +75,11 @@ const TOOLS = {
   // ── Board tools: the orchestrator's (BUILD-PLAN.md section 6) ──
   list_cards: {
     description: 'Orchestrator: list the cards on your board, optionally one column.',
-    input: z.object({ hub_ref: hubRef, column: z.enum(['draft', 'ready', 'picked_up', 'needs_you', 'done']).optional() }),
+    input: z.object({ hub_ref: hubRef, column: z.enum(['draft', 'ready', 'picked_up', 'needs_you', 'done']).optional(), board: boardName }),
   },
   get_card: {
     description: 'Orchestrator: one card in full: description, stages, dependencies, the latest report and recent events.',
-    input: z.object({ hub_ref: hubRef, key: z.string().min(1).describe('The card key, like AH-012.') }),
+    input: z.object({ hub_ref: hubRef, key: z.string().min(1).describe('The card key, like AH-012.'), board: boardName }),
   },
   create_card: {
     description: 'Orchestrator: add a card. Stages run in order; each is one worker session. Put it in Ready to start it when its dependencies are done.',
@@ -88,6 +90,7 @@ const TOOLS = {
       stages: z.array(z.enum(STAGE_ROLES as [string, ...string[]])).min(1).max(6).default(['build']),
       waits_on: z.array(z.string()).max(20).default([]).describe('Keys of cards that must be done first.'),
       ready: z.boolean().default(false).describe('true puts it in Ready (it starts by itself); false leaves it in Draft.'),
+      board: boardName,
     }),
   },
   update_card: {
@@ -99,21 +102,49 @@ const TOOLS = {
       body: z.string().max(20_000).optional(),
       stages: z.array(z.enum(STAGE_ROLES as [string, ...string[]])).min(1).max(6).optional(),
       waits_on: z.array(z.string()).max(20).optional(),
+      board: boardName,
     }),
   },
   move_card: {
     description: 'Orchestrator: move a card to draft, ready, needs_you or done. Only the hub moves cards to picked_up.',
-    input: z.object({ hub_ref: hubRef, key: z.string().min(1), to: z.enum(['draft', 'ready', 'needs_you', 'done']) }),
+    input: z.object({ hub_ref: hubRef, key: z.string().min(1), to: z.enum(['draft', 'ready', 'needs_you', 'done']), board: boardName }),
   },
   remember_decision: {
     description: 'Orchestrator: save a decision the user made, so every later worker and plan on this board follows it.',
-    input: z.object({ hub_ref: hubRef, text: z.string().min(3).max(1000), card: z.string().optional().describe('The card it came from, if any.') }),
+    input: z.object({ hub_ref: hubRef, text: z.string().min(3).max(1000), card: z.string().optional().describe('The card it came from, if any.'), board: boardName }),
+  },
+  // ── Dot's tools ──
+  board_status: {
+    description: 'Dot: what each board you watch has waiting for the user, working, ready and done. Optionally one board.',
+    input: z.object({ hub_ref: hubRef, board: boardName }),
+  },
+  list_inbox: {
+    description: 'Dot: what is open (or snoozed) in the user\'s inbox.',
+    input: z.object({ hub_ref: hubRef }),
+  },
+  schedule_reminder: {
+    description: 'Dot: remind the user at a time (a Telegram ping outside quiet hours, and on the Dot screen). Use the user\'s local time zone.',
+    input: z.object({
+      hub_ref: hubRef,
+      text: z.string().min(1).max(300),
+      at: z.string().min(10).max(40).describe('ISO 8601 with offset, like 2026-12-05T12:15:00-05:00.'),
+      repeat: z.enum(['daily', 'weekdays', 'weekly']).optional(),
+    }),
+  },
+  list_reminders: {
+    description: 'Dot: the reminders that are still to come.',
+    input: z.object({ hub_ref: hubRef }),
+  },
+  cancel_reminder: {
+    description: 'Dot: cancel a reminder by its id (from list_reminders).',
+    input: z.object({ hub_ref: hubRef, id: z.string().min(1) }),
   },
 } as const;
 
 type ToolName = keyof typeof TOOLS;
 
 const BOARD_TOOLS = new Set<ToolName>(['list_cards', 'get_card', 'create_card', 'update_card', 'move_card', 'remember_decision']);
+const DOT_TOOLS = new Set<ToolName>(['board_status', 'list_inbox', 'schedule_reminder', 'list_reminders', 'cancel_reminder']);
 
 const COLUMN_LABEL = { draft: 'Draft', ready: 'Ready', picked_up: 'Picked up', needs_you: 'Needs you', done: 'Done' } as const;
 
@@ -131,6 +162,7 @@ export type McpDeps = {
   notifier: Notifier;
   events: HubEvents;
   boards?: BoardService;
+  dot?: DotService;
   clock?: Clock;
 };
 
@@ -212,6 +244,9 @@ export class McpEndpoint {
     if (BOARD_TOOLS.has(name)) {
       return this.boardTool(name, session, input);
     }
+    if (DOT_TOOLS.has(name)) {
+      return this.dotTool(name, session, input);
+    }
 
     try {
       switch (name) {
@@ -249,13 +284,56 @@ export class McpEndpoint {
     }
   }
 
-  /** Board tools work only for a board's orchestrator session, on its own board. */
+  /** Dot's own tools: reminders, the inbox, board status. Only in Dot's session. */
+  private dotTool(name: ToolName, session: { thread_id: string }, input: Record<string, unknown>) {
+    const dot = this.deps.dot;
+    if (!dot || !dot.isDotThread(session.thread_id)) {
+      return text('This tool is for Dot only.', true);
+    }
+    try {
+      switch (name) {
+        case 'board_status':
+          return text(dot.boardStatus((input.board as string | undefined) ?? null));
+        case 'list_inbox':
+          return text(dot.inboxSummary());
+        case 'schedule_reminder': {
+          const reminder = dot.addReminder({ text: input.text as string, at: input.at as string, repeat: (input.repeat as 'daily' | 'weekdays' | 'weekly' | undefined) ?? null }, 'dot');
+          return text(`Scheduled ${reminder.id}: "${reminder.text}" at ${new Date(reminder.dueAt).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+            + `${reminder.repeat ? `, ${reminder.repeat}` : ''}.`);
+        }
+        case 'list_reminders': {
+          const reminders = dot.reminders();
+          return text(reminders.length ? reminders.map((reminder) => `${reminder.id}: ${reminder.text} · ${reminder.dueAt}${reminder.repeat ? ` · ${reminder.repeat}` : ''}`).join('\n') : 'No reminders.');
+        }
+        case 'cancel_reminder':
+          dot.cancelReminder(input.id as string);
+          return text('Cancelled.');
+        default:
+          return text('unknown tool', true);
+      }
+    } catch (error) {
+      return text((error as Error).message, true);
+    }
+  }
+
+  /** Board tools: a board's orchestrator on its own board, or Dot on the board it names. */
   private boardTool(name: ToolName, session: { thread_id: string }, input: Record<string, unknown>) {
     const boards = this.deps.boards;
-    const boardId = boards?.boardForOrchestratorThread(session.thread_id) ?? null;
-    if (!boards || !boardId) {
-      return text('Board tools are for a board\'s orchestrator session only.', true);
+    let boardId = boards?.boardForOrchestratorThread(session.thread_id) ?? null;
+    if (boards && !boardId && this.deps.dot?.isDotThread(session.thread_id)) {
+      if (typeof input.board !== 'string' || !input.board.trim()) {
+        return text('Say which board: pass its name or card prefix in `board`.', true);
+      }
+      try {
+        boardId = this.deps.dot.boardByName(input.board);
+      } catch (error) {
+        return text((error as Error).message, true);
+      }
     }
+    if (!boards || !boardId) {
+      return text('Board tools are for a board\'s orchestrator, and for Dot.', true);
+    }
+    const isDot = this.deps.dot?.isDotThread(session.thread_id) ?? false;
     const get = <T>(key: string) => input[key] as T;
     try {
       switch (name) {
@@ -274,7 +352,7 @@ export class McpEndpoint {
           const card = boards.createCard(boardId, {
             title: get<string>('title'), body: get<string>('body'), pipeline: get<string[]>('stages'), deps: get<string[]>('waits_on'),
             column: get<boolean>('ready') ? 'ready' : 'draft',
-          }, 'orchestrator');
+          }, isDot ? 'dot' : 'orchestrator');
           return text(`Created ${cardLine(card)}`);
         }
         case 'update_card': {

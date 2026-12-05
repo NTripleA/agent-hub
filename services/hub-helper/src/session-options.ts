@@ -21,6 +21,12 @@ export const HUB_TOOLS_ALLOWED_FOR_CLAUDE = [
   'mcp__agent-hub__update_card',
   'mcp__agent-hub__move_card',
   'mcp__agent-hub__remember_decision',
+  // Dot's tools: reminders and reading the inbox and boards.
+  'mcp__agent-hub__board_status',
+  'mcp__agent-hub__list_inbox',
+  'mcp__agent-hub__schedule_reminder',
+  'mcp__agent-hub__list_reminders',
+  'mcp__agent-hub__cancel_reminder',
 ] as const;
 
 /**

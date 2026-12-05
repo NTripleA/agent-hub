@@ -3,13 +3,13 @@
  * link. Never commands, file paths or tool input: Telegram's servers see
  * everything sent. Outbound only; nothing listens for Telegram.
  */
-import { iso, newId, type Clock, type Db } from './db.js';
+import { getSetting, iso, newId, type Clock, type Db } from './db.js';
 import type { Logger } from './log.js';
 
 export type Ping = {
   /** Unique per ping; a repeat with the same key is not sent again. */
   dedupeKey: string;
-  targetKind: 'approval' | 'inbox_item' | 'card';
+  targetKind: 'approval' | 'inbox_item' | 'card' | 'reminder' | 'dot';
   targetId: string;
   /** Short title: a card key and title, or a session title. */
   title: string;
@@ -17,7 +17,13 @@ export type Ping = {
   need: string;
   /** Path under HUB_PUBLIC_URL to open, e.g. `/inbox/<id>`. */
   linkPath?: string;
+  /** Sent even when pings are turned off (the Settings test). */
+  force?: boolean;
 };
+
+export const TELEGRAM_ENABLED_KEY = 'telegram.enabled';
+export const TELEGRAM_DETAIL_KEY = 'telegram.detail';
+export type PingDetail = 'titles' | 'minimal';
 
 export interface Notifier {
   notify(ping: Ping): Promise<void>;
@@ -37,10 +43,11 @@ const defaultTransport: TelegramTransport = async (url, body) => {
 
 const MAX_TITLE = 120;
 
-export function formatPing(ping: Ping, publicUrl: string | null): string {
+/** `minimal` leaves the title out: only what's needed and the link reach Telegram. */
+export function formatPing(ping: Ping, publicUrl: string | null, detail: PingDetail = 'titles'): string {
   const title = ping.title.length > MAX_TITLE ? `${ping.title.slice(0, MAX_TITLE - 1)}…` : ping.title;
   const link = publicUrl && ping.linkPath ? `\n${publicUrl.replace(/\/$/, '')}${ping.linkPath}` : '';
-  return `Agent Hub · needs you\n${title}\n${ping.need}${link}`;
+  return detail === 'minimal' ? `Agent Hub · ${ping.need}${link}` : `Agent Hub · needs you\n${title}\n${ping.need}${link}`;
 }
 
 export class TelegramNotifier implements Notifier {
@@ -63,13 +70,17 @@ export class TelegramNotifier implements Notifier {
     if (!this.config) {
       return;
     }
+    if (!ping.force && !getSetting<boolean>(this.db, TELEGRAM_ENABLED_KEY, true)) {
+      return;
+    }
     const already = this.db.prepare("SELECT 1 FROM notifications WHERE dedupe_key = ? AND status = 'sent'").get(ping.dedupeKey);
     if (already) {
       return;
     }
     // The bot token is part of Telegram's URL: build it here and never log it.
     const url = `https://api.telegram.org/bot${this.config.botToken}/sendMessage`;
-    const body = { chat_id: this.config.chatId, text: formatPing(ping, this.publicUrl), disable_web_page_preview: true };
+    const detail = getSetting<PingDetail>(this.db, TELEGRAM_DETAIL_KEY, 'titles');
+    const body = { chat_id: this.config.chatId, text: formatPing(ping, this.publicUrl, detail), disable_web_page_preview: true };
     let lastError = '';
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       try {
