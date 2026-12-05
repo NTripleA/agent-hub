@@ -52,3 +52,33 @@ test('phone: the tab bar moves between Chats, Inbox and Settings, and steps asid
   await page.getByRole('button', { name: 'Back to chats' }).tap();
   await expect(tabs).toBeVisible();
 });
+
+test('phone: the board as column tabs; a card opens full screen and moves with buttons', async ({ page, request }) => {
+  const h = hub(request);
+  const { repo } = await h.boardState();
+  await page.goto('/board/');
+  await page.getByLabel('Name').fill('Site');
+  await page.getByLabel('Project folder').fill(repo);
+  await page.getByRole('button', { name: 'Create board' }).tap();
+  await expect(page.getByRole('heading', { level: 1, name: 'Site' })).toBeVisible();
+  await expect(page.locator('nav.tabbar').getByRole('link', { name: 'Board' })).toHaveAttribute('aria-current', 'page');
+
+  await page.getByRole('button', { name: 'New card' }).tap();
+  await page.getByRole('dialog', { name: 'New card' }).getByLabel('Title').fill('Fix footer');
+  await page.getByRole('dialog', { name: 'New card' }).getByRole('button', { name: 'Add to Draft' }).tap();
+  await page.getByRole('tab', { name: /Draft/ }).tap();
+  await page.getByRole('button', { name: /Fix footer/ }).tap();
+  const drawer = page.getByRole('dialog', { name: /Fix footer/ });
+  await expect(drawer).toBeVisible();
+  const box = await drawer.boundingBox();
+  expect(box!.width).toBeLessThanOrEqual(390);
+  await drawer.getByRole('button', { name: 'Ready', exact: true }).tap();
+  await drawer.getByRole('button', { name: 'Close' }).tap();
+  await page.getByRole('tab', { name: /Picked up/ }).tap();
+  await expect(page.getByRole('button', { name: /Fix footer/ })).toContainText('Codex');
+
+  await page.getByRole('button', { name: 'Orchestrator' }).tap();
+  await expect(page.locator('nav.tabbar')).toBeHidden();
+  await page.getByRole('button', { name: 'Board', exact: true }).tap();
+  await expect(page.locator('nav.tabbar')).toBeVisible();
+});

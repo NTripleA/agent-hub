@@ -18,6 +18,8 @@ type Props = {
   agent: Agent;
   selection: Selection;
   existing: boolean;
+  /** No agent switch (the orchestrator). */
+  lockAgent?: boolean;
   running: boolean;
   canStop: boolean;
   tokens: { used: number; total: number } | null;
@@ -146,7 +148,7 @@ export function Composer(props: Props) {
   return (
     <div className="composer-wrap">
       {pickerOpen && catalog ? (
-        <Picker catalog={catalog} agent={agent} selection={selection} existing={props.existing}
+        <Picker catalog={catalog} agent={agent} selection={selection} existing={props.existing} lockAgent={props.lockAgent ?? false}
           onClose={() => setPickerOpen(false)}
           onApply={(nextAgent, nextSelection) => {
             setPickerOpen(false);

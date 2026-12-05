@@ -1050,3 +1050,105 @@ moving between the tabs.
 
 - A look at Chats on your Mac and your iPhone: `https://<your-mac>.<your-tailnet>.ts.net/chats/`.
 - The go-ahead for M4.
+
+
+## 16. M4 status (2026-12-05)
+
+**Built:**
+
+- **hub-helper:**
+  - `src/boards.ts`: boards, roles, cards, dependencies, events, decisions;
+  - `src/dispatcher.ts`;
+  - `src/orchestrator.ts`;
+  - `src/git.ts`;
+  - the board tools in `mcp.ts`;
+  - "Board rules" (Claude `default` plus a per-role allowlist of file tools, never the shell);
+  - migration `004_board.sql`, which adds columns and indexes only.
+- **hub-ui:** the Board screen (orchestrator panel, columns with drag and drop, card drawer, board settings, new board, phone tabs),
+  and Board in the phone tab bar.
+
+**API:**
+
+- `GET/POST /api/boards`, `GET/PATCH/DELETE /api/boards/:id` (DELETE archives);
+- `POST /api/boards/:id/cards`, `PATCH/DELETE /api/cards/:id`, `GET /api/cards/:id/events`;
+- `DELETE /api/boards/:id/decisions/:decisionId`;
+- `POST /api/boards/:id/orchestrator`.
+- Board tools for the orchestrator: `list_cards`, `get_card`, `create_card`, `update_card`, `move_card`, `remember_decision`. They are
+  pre-allowed for Claude and refused for any session that isn't that board's orchestrator.
+
+**How the dispatcher behaves:**
+
+- **Starting work.** Every 5 s and on board changes, a Ready card whose dependencies are done, on a board with a free worker slot,
+  is claimed in one transaction: unique `(card, stage, attempt)`, then the card moves to Picked up. Then its stage's role session
+  starts with a worker brief: stage, card, board instructions, decisions, context files, and how to report.
+- **Continuing work.** The same role on the same agent continues in its earlier session. The next stage on another agent is a new
+  linked session in the card's thread.
+- **When a turn ends, `report_result` decides:**
+  - **done:** the next stage goes to Ready, or the card is Done;
+  - **spec done:** a review in the Inbox. Approving it moves the card to Ready if "Start building as soon as I approve a spec" is on,
+    or to Draft at the build stage if it's off. Sending it back returns your feedback to the spec writer;
+  - **blocked:** a question in the Inbox; your answer resumes the worker;
+  - **needs_review:** a review; approving it finishes the stage.
+- **No report:** one nudge in the same session, then Needs you.
+- **Errors:** up to 2 retries in the same session, then Needs you.
+- **Stopped by you:** Needs you.
+- **Plan limit:** pause, or "Switch to the other agent", which starts a linked session on the other agent.
+- **Back to work.** A card parked for an approval, review or question returns to Picked up when its worker starts new work. A
+  reconnect replaying the old turn doesn't count.
+- **Moving a card yourself:** moving it out of Picked up stops its worker; moving it anywhere but Needs you ends its current
+  attempt; moving it to Ready is refused while its Inbox item is open.
+- **Restarts:** an attempt claimed but never started is parked in Needs you and not restarted by itself. An attempt whose run ended
+  while hub-helper was down is judged at startup.
+
+**Decisions made while building:**
+
+- **Codex and git (found live).** Codex's `workspace-write` sandbox makes `.git` read-only ("Operation not permitted" on
+  `.git/refs`), so Codex can't create a branch or commit. For Codex build and review stages, the hub does it:
+  - it puts the board folder on the card's branch before the worker starts;
+  - it commits the worker's changes on that branch when it reports done, and right before running an approved push;
+  - commits are local, on the card branch only; pushing is still a gated action that waits for you.
+
+  Claude workers do their own git (they aren't sandboxed), and their `git push` prompts like any command.
+- **Gates.** The two "Move to Needs you before…" switches are shown as always on. With Bash never pre-allowed, and Codex limited to
+  `request_approval`, nothing can turn them off safely in this version.
+- **The API-key option** for plan limits is shown but disabled, as section 6 says.
+- **Board archiving** was added so test boards can be cleaned up. It hides the board; its data stays.
+- **Workers share the board folder.** Two workers on one folder at the same time can collide (branches, files). Keep "Workers running
+  at once" at 1 for a repo where cards touch the same files, as the design's sample instructions say.
+
+**Verified:**
+
+- **Unit tests:** 101 for hub-helper, 20 of them for M4. They cover:
+  - claiming, capacity and dependencies;
+  - briefs and modes;
+  - the spec review in both settings;
+  - nudge, retries, stop, both plan-limit policies, and blocked → answer → done;
+  - approval parking and resuming;
+  - restart recovery with no second start;
+  - the orchestrator and its board tools;
+  - HTTP;
+  - Codex git with a real repo (branch, commit before push, commit on done);
+  - the replay guard;
+  - send retries.
+- **Browser tests:** 27, passing 3 runs in a row; 5 of them are for the board, on desktop and phone.
+- **Live, through the running service** (Haiku and `gpt-6-luna`, low effort, in a throwaway repo with a local bare remote):
+  1. **A Claude spec → build card.** The spec writer wrote `docs/specs/LV-001.md` (one command prompt), the spec review was
+     approved, and the build started at once. Claude's builder branched, committed and asked to push (prompted, allowed), and the
+     card went to Done. The remote branch `lv-001` passes `node test.js`.
+  2. **A Codex build card.** The hub created branch `lv-003`, and hub-helper was `kill -9`ed 6 s into the run (launchd restarted it in
+     about 2 s). Codex then asked to push through `request_approval`; on approval the hub committed and pushed, and the card went to
+     Done. The remote branch `lv-003` passes `node test.js`. Each card had one session and one attempt per stage; no attempt ran
+     twice.
+  3. **The orchestrator (Haiku).** It created two research cards with a dependency and saved a decision through its board tools,
+     with no permission prompts. History hides the hub's lines.
+  - Screenshots of the board, the card drawer, settings and the phone board were checked.
+  - The test boards were archived, their CloudCLI projects archived, and the folders removed.
+- **Bugs found live and fixed:** Codex's git sandbox; a reconnect replay pulling a parked card back; nudges refused while CloudCLI
+  still said "in progress"; a parked "no report" card reviving; a card moved to Done keeping an open attempt.
+- **Database backup:** `~/.agent-hub/hub.db` was backed up to `hub.db.bak-pre-m4` before the migration.
+
+**Still open for you:**
+
+- **The "install dependencies" approvable type (section 12).** Not added. A Codex worker that needs a new package says so with
+  `blocked`, and the card lands in Needs you with its question. Say yes and I'll add it.
+- **A look at the Board on your Mac and iPhone,** and the go-ahead for M5 (Dot, Settings, Usage).

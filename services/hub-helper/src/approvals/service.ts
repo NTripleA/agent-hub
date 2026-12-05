@@ -23,7 +23,7 @@ import type { HubEvents } from '../events.js';
 import type { Logger } from '../log.js';
 import type { Notifier } from '../telegram.js';
 import { actionHash, summarizeAction } from './action.js';
-import { hubSendOptions } from '../session-options.js';
+import { allowedToolsOf, hubSendOptions } from '../session-options.js';
 import { parseApprovable, runApprovable, type ApprovableAction, type ApprovableResult } from './approvable.js';
 
 export type ApprovalStatus = 'live' | 'interrupting' | 'waiting' | 'resuming' | 'done' | 'rejected' | 'expired' | 'cancelled';
@@ -63,6 +63,7 @@ type InboxRow = {
   cloudcli_session_id: string | null;
   title: string;
   status: 'open' | 'snoozed' | 'resolved';
+  purpose: 'spec_review' | 'stage_review' | null;
 };
 
 type ThreadSessionRow = {
@@ -71,6 +72,7 @@ type ThreadSessionRow = {
   cloudcli_session_id: string;
   agent: 'claude' | 'codex';
   permission_mode: string | null;
+  allowed_tools_json?: string | null;
   hub_ref: string;
 };
 
@@ -106,6 +108,13 @@ export type ApprovalDeps = {
   uploadScriptsFor?: (cardId: string | null) => string[];
   /** Folder a session works in; Codex approvals run there. */
   folderFor?: (threadSessionId: string) => string | null;
+  /**
+   * A review the dispatcher filed itself (a spec, or a stage that asked for review) was approved. The stage is over, so
+   * the agent isn't messaged; the dispatcher moves the card instead (BUILD-PLAN.md section 6).
+   */
+  onStageApproved?: (item: { id: string; cardId: string; purpose: 'spec_review' | 'stage_review'; feedback: string | null }) => void;
+  /** Right before the hub runs an approved Codex action: the dispatcher commits the card's work first (Codex can't write .git). */
+  beforeAction?: (approval: { cardId: string | null; cloudcliSessionId: string }) => void;
 };
 
 const SWEEP_MS = 15_000;
@@ -424,6 +433,16 @@ export class ApprovalService {
     if (item.kind === 'question') {
       throw new ConflictError('a question needs an answer, not an approval');
     }
+    if (item.purpose && item.card_id) {
+      if (item.status === 'resolved') {
+        throw new ConflictError('item is already resolved');
+      }
+      const now = iso(this.clock());
+      this.run(`UPDATE inbox_items SET status = 'resolved', resolution = 'approved', feedback = ?, resolved_at = ? WHERE id = ?`, feedback, now, item.id);
+      this.deps.events.publish({ type: 'inbox.changed', id: item.id, openCount: this.openCount() });
+      this.deps.onStageApproved?.({ id: item.id, cardId: item.card_id, purpose: item.purpose, feedback });
+      return { queued: false };
+    }
     if (item.kind !== 'approval' || !item.approval_id) {
       return this.resumeWith(item, `Approved by you.${feedback ? ` ${feedback}` : ''} Continue.`, 'approved', feedback);
     }
@@ -459,6 +478,11 @@ export class ApprovalService {
 
     // Codex: run the approved command once, then report its output to the same session.
     this.run("UPDATE approvals SET status = 'resuming' WHERE id = ?", approval.id);
+    try {
+      this.deps.beforeAction?.({ cardId: approval.card_id, cloudcliSessionId: approval.cloudcli_session_id });
+    } catch (error) {
+      this.deps.log.warn('preparing the approved action failed', { approvalId: approval.id, error });
+    }
     const action = JSON.parse(approval.input_json) as ApprovableAction;
     const result = await (this.deps.runAction ?? runApprovable)(action);
     this.run('UPDATE approvals SET result_json = ? WHERE id = ?', JSON.stringify(result), approval.id);
@@ -552,7 +576,7 @@ export class ApprovalService {
 
   private sendOptionsFor(cloudcliSessionId: string): Record<string, unknown> {
     const threadSession = this.threadSession(cloudcliSessionId);
-    return threadSession ? hubSendOptions(threadSession.agent, threadSession.permission_mode) : { enforcePermissionMode: true };
+    return threadSession ? hubSendOptions(threadSession.agent, threadSession.permission_mode, allowedToolsOf(threadSession)) : { enforcePermissionMode: true };
   }
 
   /** Sends decisions that waited for a turn to end. Only to sessions that aren't running (`idle` lists them). */
@@ -588,7 +612,7 @@ export class ApprovalService {
         permissionMode = null;
       }
     }
-    return hubSendOptions(approval.agent, permissionMode);
+    return hubSendOptions(approval.agent, permissionMode, allowedToolsOf(threadSession));
   }
 
   private finish(approval: ApprovalRow, status: ApprovalStatus,

@@ -3,7 +3,7 @@
 Agent Hub's web app. A static Next.js export that hub-helper serves on its own origin (BUILD-PLAN.md section 1, "Hosting the UI").
 It only talks to hub-helper, never to CloudCLI.
 
-As of M3:
+As of M4:
 
 - **Inbox** (designs `Inbox`, `InboxPhone`): approvals with the exact input, reviews with an audio player (waveform, seeking by
   `Range`), questions. Approve, send back with feedback, snooze. Live updates over `/api/events`.
@@ -14,7 +14,11 @@ As of M3:
   token meter, clear context, schedule, the agent and model picker, and Tab to change modes; switching agent through a
   handoff summary you can edit. The open chat is in the URL (`/chats/?chat=<session id>`). Phone: the list, then one chat.
 - **Settings**: also the folders Chats imports from.
-- Dot, Board and Usage are placeholders until M4–M5.
+- **Board** (design `Board`, M4): the orchestrator's chat on the left; Draft, Ready, Picked up, Needs you and Done with drag and
+  drop (only the hub moves cards into Picked up); a card drawer to edit title, description, stages and dependencies, move it, open
+  its worker's session, and see what happened; board settings (instructions, context files, decisions, agents and models by role,
+  plan-limit policy, workers at once, upload scripts, archive). Phone: columns as tabs, the orchestrator full screen.
+- Dot and Usage are placeholders until M5.
 
 ## Develop
 

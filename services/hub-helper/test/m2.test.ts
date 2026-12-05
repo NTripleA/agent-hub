@@ -301,7 +301,8 @@ test('the launchd plist is valid, escapes paths, restarts only on failure and ma
 test('hub sends pre-allow only the hub\'s own reporting tools for Claude, nothing for Codex, and always re-assert the mode', async () => {
   const { hubSendOptions } = await import('../src/session-options.js');
   const claude = hubSendOptions('claude', 'default') as { toolsSettings: { allowedTools: string[]; skipPermissions: boolean } };
-  assert.deepEqual(claude.toolsSettings.allowedTools, ['mcp__agent-hub__request_review', 'mcp__agent-hub__ask_user', 'mcp__agent-hub__report_result']);
+  assert.deepEqual(claude.toolsSettings.allowedTools.slice(0, 3), ['mcp__agent-hub__request_review', 'mcp__agent-hub__ask_user', 'mcp__agent-hub__report_result']);
+  assert.ok(claude.toolsSettings.allowedTools.every((tool: string) => tool.startsWith('mcp__agent-hub__')), 'only hub tools, never a shell or file tool');
   assert.equal(claude.toolsSettings.skipPermissions, false);
   assert.ok(claude.toolsSettings.allowedTools.every((tool) => tool.startsWith('mcp__agent-hub__')), 'no built-in tool is ever pre-allowed');
   assert.deepEqual(hubSendOptions('codex', null), { permissionMode: 'acceptEdits', enforcePermissionMode: true });

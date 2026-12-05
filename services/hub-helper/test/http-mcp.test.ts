@@ -86,7 +86,8 @@ test('MCP: bearer required; handshake and tool list; unknown methods answered, n
   assert.equal((await mcpCall(app, { jsonrpc: '2.0', method: 'notifications/initialized' })).statusCode, 202);
   assert.equal((await mcpCall(app, { jsonrpc: '2.0', id: 2, method: 'server/discover' })).json().error.code, -32601);
   const tools = (await mcpCall(app, { jsonrpc: '2.0', id: 3, method: 'tools/list' })).json().result.tools as Array<{ name: string; inputSchema: { required: string[] } }>;
-  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['ask_user', 'report_result', 'request_approval', 'request_review']);
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['ask_user', 'create_card', 'get_card', 'list_cards', 'move_card', 'remember_decision', 'report_result',
+    'request_approval', 'request_review', 'update_card']);
   assert.ok(tools.every((tool) => tool.inputSchema.required.includes('hub_ref')));
   await app.close();
 });

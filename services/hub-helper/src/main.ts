@@ -6,6 +6,7 @@
 import path from 'node:path';
 
 import { ApprovalService } from './approvals/service.js';
+import { BoardService } from './boards.js';
 import { ChatService } from './chats.js';
 import { CloudCliTokens, loadCloudCliIdentity, StartupError } from './cloudcli/credentials.js';
 import { CloudCliRest } from './cloudcli/rest.js';
@@ -13,6 +14,7 @@ import { CloudCliSocket } from './cloudcli/socket.js';
 import { loadConfig } from './config.js';
 import { getSetting, openDb, setSetting } from './db.js';
 import { HubEvents } from './events.js';
+import { Dispatcher } from './dispatcher.js';
 import { HandoffService } from './handoffs.js';
 import { APPROVAL_TIMEOUT_KEY, createHttpServer, DEFAULT_APPROVAL_TIMEOUT_MINUTES } from './http.js';
 import { KEEP_AWAKE_KEY, KeepAwake, keepAwakeDefault } from './keep-awake.js';
@@ -21,6 +23,7 @@ import { createLogger } from './log.js';
 import { findFfmpeg, PeaksService } from './peaks.js';
 import { cloudCliConfigStale, maxApprovalTimeoutMinutes, selfTest } from './startup.js';
 import { McpEndpoint } from './mcp.js';
+import { OrchestratorService } from './orchestrator.js';
 import { TelegramNotifier } from './telegram.js';
 import { ThreadService } from './threads.js';
 
@@ -51,8 +54,12 @@ async function main(): Promise<void> {
   const socket = new CloudCliSocket(config.cloudcliUrl, tokens, rest, log);
   const mcpUrl = `http://${config.host === '::1' ? '[::1]' : config.host}:${config.port}/mcp`;
   const threads = new ThreadService(db, rest, socket, mcpUrl, log);
+  const boards = new BoardService({ db, events, channel: socket });
+  let dispatcher: Dispatcher | null = null;
   const approvals = new ApprovalService({
     db, channel: socket, rest, notifier, events, log,
+    onStageApproved: ({ cardId, purpose }) => dispatcher?.onStageApproved(cardId, purpose),
+    beforeAction: ({ cardId, cloudcliSessionId }) => dispatcher?.beforeApprovedAction(cardId, cloudcliSessionId),
     timeoutMinutes: () => getSetting(db, APPROVAL_TIMEOUT_KEY, DEFAULT_APPROVAL_TIMEOUT_MINUTES),
     folderFor: (threadSessionId) => threads.folderFor(threadSessionId),
     uploadScriptsFor: (cardId) => {
@@ -64,9 +71,15 @@ async function main(): Promise<void> {
       return row ? (JSON.parse(row.scripts) as string[]) : [];
     },
   });
-  const mcp = new McpEndpoint({ db, approvals, threads, notifier, events });
+  const mcp = new McpEndpoint({ db, approvals, threads, notifier, events, boards });
   const live = new LiveSessions(socket);
-  const chats = new ChatService({ db, rest, channel: socket, threads, live, events, log, looseRoot: path.join(config.dataDir, 'loose') });
+  let orchestrator: OrchestratorService | null = null;
+  const chats = new ChatService({
+    db, rest, channel: socket, threads, live, events, log, looseRoot: path.join(config.dataDir, 'loose'),
+    prefixFor: (threadId) => orchestrator?.prefixFor(threadId) ?? null,
+  });
+  orchestrator = new OrchestratorService(boards, threads, chats);
+  dispatcher = new Dispatcher({ db, boards, threads, channel: socket, live, rest, events, notifier, log });
   const handoffs = new HandoffService({
     db, threads, channel: socket, live, events, log,
     lastTextFromHistory: async (sessionId) => {
@@ -98,6 +111,7 @@ async function main(): Promise<void> {
   const app = await createHttpServer({
     config: { ...config, mcpToken }, db, approvals, threads, mcp, events, log, maxApprovalTimeoutMinutes: maxTimeout,
     peaks, keepAwake, telegram, uiDir: config.uiDir, chats, handoffs, live, watchSessions: (sessionIds) => socket.subscribe(sessionIds),
+    boards, orchestrator,
     health: () => ({
       ok: true,
       cloudcli: {
@@ -115,10 +129,12 @@ async function main(): Promise<void> {
   await app.listen({ host: config.host, port: config.port });
   socket.start();
   approvals.start();
+  dispatcher.start();
   log.info('hub-helper listening', { url: `http://${config.host}:${config.port}`, approvalTimeoutMinutes: getSetting(db, APPROVAL_TIMEOUT_KEY, DEFAULT_APPROVAL_TIMEOUT_MINUTES) });
 
   const shutdown = async (signal: string) => {
     log.info('shutting down', { signal });
+    dispatcher?.stop();
     approvals.stop();
     keepAwake.stop();
     socket.stop();

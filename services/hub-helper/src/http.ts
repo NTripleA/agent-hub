@@ -23,10 +23,12 @@ import { z } from 'zod';
 import { NotApprovableError } from './approvals/approvable.js';
 import { ConflictError, NotFoundError, type ApprovalService, type Via } from './approvals/service.js';
 import type { HubConfig } from './config.js';
+import type { BoardService } from './boards.js';
 import { CHAT_IMPORT_ROOTS_KEY, ChatConflict, type ChatService } from './chats.js';
 import type { ClientFrame, HubChange, KeepAwakeState, SettingsResponse } from './contract.js';
 import type { HandoffService } from './handoffs.js';
 import type { LiveSessions } from './live.js';
+import type { OrchestratorService } from './orchestrator.js';
 import { getSetting, setSetting, type Db } from './db.js';
 import type { HubEvents } from './events.js';
 import { CATEGORIES, inboxDetail, listInbox } from './inbox.js';
@@ -60,6 +62,8 @@ export type HttpDeps = {
   live?: LiveSessions;
   /** Subscribes hub-helper's CloudCLI socket to these sessions, so a watched run's events arrive. */
   watchSessions?: (sessionIds: string[]) => void;
+  boards?: BoardService;
+  orchestrator?: OrchestratorService;
 };
 
 /** Largest chat attachment, as CloudCLI's own upload limit. */
@@ -292,6 +296,7 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
   });
 
   registerChatRoutes(app, deps);
+  registerBoardRoutes(app, deps);
 
   const serveMedia = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id: mediaId } = id.parse(request.params);
@@ -498,6 +503,108 @@ function registerChatRoutes(app: FastifyInstance, deps: HttpDeps): void {
       }
       return chats().chats.upload(name, mimeType, bytes);
     });
+  });
+}
+
+/** Board (BUILD-PLAN.md section 3, Board). Moving a card to Ready hands it to the dispatcher, which watches board changes. */
+function registerBoardRoutes(app: FastifyInstance, deps: HttpDeps): void {
+  const boards = () => {
+    if (!deps.boards || !deps.orchestrator) {
+      throw Object.assign(new Error('boards are not available here'), { statusCode: 404 });
+    }
+    return { boards: deps.boards, orchestrator: deps.orchestrator };
+  };
+  const id = z.object({ id: z.string().min(1).max(200) });
+  const column = z.enum(['draft', 'ready', 'picked_up', 'needs_you', 'done']);
+  const stages = z.array(z.enum(['spec', 'build', 'review', 'research'])).min(1).max(6);
+  const role = z.object({
+    role: z.enum(['orchestrator', 'spec', 'build', 'review', 'research']),
+    agent: z.enum(['claude', 'codex']),
+    model: z.string().max(200).nullable(),
+    effort: z.string().max(50).nullable(),
+    permissionMode: z.string().min(1).max(50),
+    allowedTools: z.array(z.string().max(100)).max(30),
+  });
+
+  app.get('/api/boards', async () => boards().boards.list());
+
+  app.post('/api/boards', async (request) => {
+    const body = z.object({ name: z.string().trim().min(1).max(100), folder: z.string().min(1).max(2048), cardPrefix: z.string().max(6).optional() }).parse(request.body);
+    return boards().boards.create({ ...body, folder: body.folder.replace(/^~(?=$|\/)/, os.homedir()) });
+  });
+
+  app.get('/api/boards/:id', async (request) => {
+    const { id: boardId } = id.parse(request.params);
+    return { board: boards().boards.detail(boardId), cards: boards().boards.cards(boardId) };
+  });
+
+  app.patch('/api/boards/:id', async (request) => {
+    const { id: boardId } = id.parse(request.params);
+    const body = z.object({
+      name: z.string().trim().min(1).max(100).optional(),
+      instructions: z.string().max(20_000).optional(),
+      contextPaths: z.array(z.string().max(1024)).max(30).optional(),
+      approvableScripts: z.array(z.string().max(1024)).max(20).optional(),
+      maxWorkers: z.number().int().min(1).max(8).optional(),
+      autoBuildAfterSpec: z.boolean().optional(),
+      rememberDecisions: z.boolean().optional(),
+      onPlanLimit: z.enum(['pause', 'other_agent']).optional(),
+      roles: z.array(role).max(5).optional(),
+    }).strict().parse(request.body);
+    return boards().boards.update(boardId, body);
+  });
+
+  app.delete('/api/boards/:id', async (request) => {
+    boards().boards.archive(id.parse(request.params).id);
+    return { ok: true };
+  });
+
+  app.delete('/api/boards/:id/decisions/:decisionId', async (request) => {
+    const { id: boardId, decisionId } = z.object({ id: z.string(), decisionId: z.coerce.number().int() }).parse(request.params);
+    boards().boards.forget(boardId, decisionId);
+    return { ok: true };
+  });
+
+  app.post('/api/boards/:id/cards', async (request) => {
+    const { id: boardId } = id.parse(request.params);
+    const body = z.object({
+      title: z.string().trim().min(1).max(200),
+      body: z.string().max(20_000).default(''),
+      pipeline: stages.default(['build']),
+      deps: z.array(z.string().max(200)).max(20).default([]),
+      column: z.enum(['draft', 'ready']).default('draft'),
+    }).parse(request.body);
+    return boards().boards.createCard(boardId, body, 'user');
+  });
+
+  app.patch('/api/cards/:id', async (request) => {
+    const { id: cardId } = id.parse(request.params);
+    const body = z.object({
+      title: z.string().trim().min(1).max(200).optional(),
+      body: z.string().max(20_000).optional(),
+      pipeline: stages.optional(),
+      deps: z.array(z.string().max(200)).max(20).optional(),
+      column: column.optional(),
+      position: z.number().finite().optional(),
+    }).strict().parse(request.body);
+    return boards().boards.updateCard(cardId, body, 'user');
+  });
+
+  app.delete('/api/cards/:id', async (request) => {
+    boards().boards.deleteCard(id.parse(request.params).id);
+    return { ok: true };
+  });
+
+  app.get('/api/cards/:id/events', async (request) => boards().boards.events(id.parse(request.params).id));
+
+  app.post('/api/boards/:id/orchestrator', async (request) => {
+    const { id: boardId } = id.parse(request.params);
+    const body = z.object({
+      content: z.string().trim().min(1).max(100_000),
+      attachments: z.array(z.object({ path: z.string().min(1).max(2048), name: z.string().max(300), mimeType: z.string().max(200), size: z.number().int().min(0) })).max(10).default([]),
+      force: z.boolean().default(false),
+    }).parse(request.body);
+    return boards().orchestrator.send(boardId, body);
   });
 }
 

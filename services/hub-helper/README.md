@@ -3,7 +3,7 @@
 Agent Hub's local service. It owns the state CloudCLI doesn't have and talks to CloudCLI for everything else.
 See `../../BUILD-PLAN.md` for the design.
 
-As of M3 it does:
+As of M4 it does:
 
 - the approval flow: live prompts, the timed interrupt, approve and continue the same session, one-time grants;
 - Codex approvals: allowlisted commands only, run by the hub;
@@ -20,6 +20,12 @@ As of M3 it does:
   gets the hub's permission handling (the 15-minute pause);
 - switching agent within a chat: a handoff summary you can read and edit, then a new linked session, or the earlier session
   resumed when you switch back.
+
+- boards (M4): cards in Draft, Ready, Picked up, Needs you and Done; a dispatcher that starts a worker session per stage when a
+  card is Ready (its dependencies done, a worker slot free), and acts on the worker's `report_result`; a spec is reviewed in the
+  Inbox before building; each board has an orchestrator (a Claude thread with board tools) that plans cards;
+- git for Codex workers: Codex's sandbox can't write `.git`, so the hub puts the folder on the card's branch before a Codex build
+  and commits Codex's changes on that branch when it reports done or right before an approved push. Pushing still waits for you.
 
 Chat modes: Claude offers "Ask before acting" (`default`), "Accept edits" and "Plan only"; Codex offers "Work in this folder"
 (`acceptEdits`). Claude's `auto` and `bypassPermissions` skip the permission callback, and Codex's `default` can't ask live, so
@@ -142,6 +148,10 @@ Pings carry a title, what's needed and a tailnet link. They never contain comman
 | `src/handoffs.ts` | switching agent inside a chat (summary, edit, linked session, switch back) |
 | `src/live.ts` | the current run's live events, relayed to the browsers watching that chat |
 | `src/threads.ts` | hub threads: starting, adopting a CloudCLI session, linked sessions, sending as the hub |
+| `src/boards.ts` | boards, roles, cards, dependencies, card events, remembered decisions |
+| `src/dispatcher.ts` | starts workers on Ready cards and decides what happens when their turn ends |
+| `src/orchestrator.ts` | a board's orchestrator thread and the board context on its messages |
+| `src/git.ts` | the branch and commit steps the hub does for Codex workers |
 | `src/contract.ts` | API response types, shared with hub-ui |
 | `src/keep-awake.ts` | the no-sleep setting |
 | `src/service.ts` | launchd install |

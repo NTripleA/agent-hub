@@ -4,8 +4,9 @@
  * on another site can't approve anything (BUILD-PLAN.md section 1).
  */
 import type {
-  Agent, ApiError, AttachmentRecord, CatalogResponse, ChatHistory, ChatListResponse, ChatView, HandoffView, HealthResponse, InboxCategory,
-  InboxDetail, InboxListResponse, Peaks, ScheduledView, Selection, SettingsResponse,
+  Agent, ApiError, AttachmentRecord, BoardDetail, BoardResponse, BoardSummary, CardColumn, CardEvent, CardView, CatalogResponse, ChatHistory,
+  ChatListResponse, ChatView, HandoffView, HealthResponse, InboxCategory, InboxDetail, InboxListResponse, Peaks, RoleConfig, ScheduledView, Selection,
+  SettingsResponse, StageRole,
 } from '@contract';
 
 export class ApiFailure extends Error {
@@ -91,6 +92,25 @@ export const api = {
   sendHandoff: (id: string) => request<{ sessionId: string; handoff: HandoffView }>('POST', `/api/handoffs/${encodeURIComponent(id)}/send`),
   discardHandoff: (id: string) => request<HandoffView>('POST', `/api/handoffs/${encodeURIComponent(id)}/discard`),
   answerPrompt: (approvalId: string, allow: boolean) => request<unknown>('POST', `/api/approvals/${encodeURIComponent(approvalId)}/answer`, { allow }),
+  // ── Board ──
+  boards: (signal?: AbortSignal) => request<BoardSummary[]>('GET', '/api/boards', undefined, signal),
+  newBoard: (input: { name: string; folder: string; cardPrefix?: string }) => request<BoardDetail>('POST', '/api/boards', input),
+  board: (id: string, signal?: AbortSignal) => request<BoardResponse>('GET', `/api/boards/${encodeURIComponent(id)}`, undefined, signal),
+  updateBoard: (id: string, patch: Partial<{
+    name: string; instructions: string; contextPaths: string[]; approvableScripts: string[]; maxWorkers: number; autoBuildAfterSpec: boolean;
+    rememberDecisions: boolean; onPlanLimit: 'pause' | 'other_agent'; roles: RoleConfig[];
+  }>) => request<BoardDetail>('PATCH', `/api/boards/${encodeURIComponent(id)}`, patch),
+  archiveBoard: (id: string) => request<{ ok: true }>('DELETE', `/api/boards/${encodeURIComponent(id)}`),
+  forgetDecision: (boardId: string, decisionId: number) => request<{ ok: true }>('DELETE', `/api/boards/${encodeURIComponent(boardId)}/decisions/${decisionId}`),
+  newCard: (boardId: string, input: { title: string; body?: string; pipeline?: StageRole[]; deps?: string[]; column?: 'draft' | 'ready' }) =>
+    request<CardView>('POST', `/api/boards/${encodeURIComponent(boardId)}/cards`, input),
+  updateCard: (id: string, patch: Partial<{ title: string; body: string; pipeline: StageRole[]; deps: string[]; column: CardColumn; position: number }>) =>
+    request<CardView>('PATCH', `/api/cards/${encodeURIComponent(id)}`, patch),
+  deleteCard: (id: string) => request<{ ok: true }>('DELETE', `/api/cards/${encodeURIComponent(id)}`),
+  cardEvents: (id: string, signal?: AbortSignal) => request<CardEvent[]>('GET', `/api/cards/${encodeURIComponent(id)}/events`, undefined, signal),
+  messageOrchestrator: (boardId: string, content: string, attachments: AttachmentRecord[], force = false) =>
+    request<{ sessionId: string }>('POST', `/api/boards/${encodeURIComponent(boardId)}/orchestrator`, { content, attachments, force }),
+
   /** Sends the file as the raw body; hub-helper hands it to CloudCLI's attachment store. */
   upload: async (file: File): Promise<AttachmentRecord> => {
     let response: Response;

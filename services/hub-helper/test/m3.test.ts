@@ -65,7 +65,7 @@ test('the chat list groups sessions by folder, tags repos and loose chats, and s
   w.cloud.addSession('c2', { provider: 'claude', folder: plain, title: 'Thumbnails', lastActivity: '2026-12-03T09:00:00Z' });
   w.cloud.addSession('o1', { provider: 'opencode', folder: plain, title: 'Not ours' });
   w.cloud.addSession('n1', { provider: 'codex', folder: null, title: 'Loose question', lastActivity: '2026-12-04T11:00:00Z' });
-  w.cloud.addSession('l1', { provider: 'claude', folder: w.loose, title: 'Hub loose' });
+  w.cloud.addSession('l1', { provider: 'claude', folder: w.loose, title: 'Hub loose', lastActivity: '2026-12-01T09:00:00Z' });
   w.cloud.runningList = [{ sessionId: 'x1', provider: 'codex', startedAt: 0, lastSeq: 3 }];
   // c1 is a hub thread now, with an open inbox item.
   const { threadId } = addHubSession(w.db, { sessionId: 'c1', folder: repo });

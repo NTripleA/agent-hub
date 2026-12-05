@@ -32,6 +32,12 @@ export function hub(request: APIRequestContext) {
       plain: string;
       loose: string;
     },
+    report: (key: string, status: 'done' | 'blocked' | 'needs_review', summary: string) => post('/__test/board/report', { key, status, summary }),
+    orchestratorTool: (tool: string, args: Record<string, unknown> = {}) => post<{ text: string }>('/__test/board/orchestrator', { tool, args }),
+    boardState: async () => (await (await request.get('/__test/board/state')).json()) as {
+      dispatches: Array<{ key: string; stage_index: number; attempt: number; status: string; agent: string | null; role: string | null }>;
+      repo: string;
+    },
     state: async () => (await (await request.get('/__test/state')).json()) as {
       frames: Array<Record<string, unknown>>;
       messages: Array<{ sessionId: string; content: string; options: Record<string, unknown> }>;

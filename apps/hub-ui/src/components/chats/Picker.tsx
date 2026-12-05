@@ -18,11 +18,12 @@ type Props = {
   selection: Selection;
   /** An existing chat: a different agent means a handoff. */
   existing: boolean;
+  lockAgent?: boolean;
   onApply: (agent: Agent, selection: Selection) => void;
   onClose: () => void;
 };
 
-export function Picker({ catalog, agent, selection, existing, onApply, onClose }: Props) {
+export function Picker({ catalog, agent, selection, existing, lockAgent = false, onApply, onClose }: Props) {
   const [draftAgent, setDraftAgent] = useState<Agent>(agent);
   const [draft, setDraft] = useState<Selection>(selection);
   const dialog = useRef<HTMLDivElement>(null);
@@ -62,7 +63,7 @@ export function Picker({ catalog, agent, selection, existing, onApply, onClose }
 
   return (
     <div ref={dialog} role="dialog" aria-label="Agent and model" className="picker">
-      <div className="picker-group">
+      <div className="picker-group" hidden={lockAgent}>
         <div className="label">Agent</div>
         <div role="radiogroup" aria-label="Agent" className="seg seg-2">
           {catalog.agents.map((option) => (

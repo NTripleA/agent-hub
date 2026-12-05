@@ -6,7 +6,7 @@
  * the events socket and stay on screen until history has caught up (it lags
  * a few seconds after a run, API-SPIKE section 2).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import type { Agent, AttachmentRecord, CatalogResponse, ChatMessage, ChatView, HandoffView, Selection } from '@contract';
 import { api, ApiFailure, errorMessage } from '@/lib/api';
@@ -29,6 +29,10 @@ type Props = {
   onToggleList: () => void;
   onBack: () => void;
   onOpenChat: (sessionId: string) => void;
+  /** `panel`: the Board's orchestrator chat, with a small header and no agent switch. */
+  variant?: 'page' | 'panel';
+  panelTitle?: string;
+  panelActions?: ReactNode;
 };
 
 type Latest = ReadonlyArray<readonly [string, { messages: ChatMessage[]; hasMore: boolean }]>;
@@ -61,7 +65,7 @@ function displayFolder(folder: string | null): string {
   return home ? `~${folder.slice(home.length)}` : folder;
 }
 
-export function ThreadView({ sessionId, catalog, phone, listOpen, onToggleList, onBack, onOpenChat }: Props) {
+export function ThreadView({ sessionId, catalog, phone, listOpen, onToggleList, onBack, onOpenChat, variant = 'page', panelTitle, panelActions }: Props) {
   const [view, setView] = useState<ChatView | null>(null);
   const [viewError, setViewError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
@@ -213,10 +217,13 @@ export function ThreadView({ sessionId, catalog, phone, listOpen, onToggleList, 
     }
   };
 
+  const panel = variant === 'panel';
   if (!view) {
     return (
-      <section aria-label="Thread" className="thread">
-        <ThreadHeaderShell phone={phone} listOpen={listOpen} onToggleList={onToggleList} onBack={onBack} />
+      <section aria-label={panel ? panelTitle ?? 'Chat' : 'Thread'} className={panel ? 'thread thread-panel' : 'thread'}>
+        {panel ? <PanelHeader title={panelTitle ?? 'Chat'} detail={null} actions={panelActions} /> : (
+          <ThreadHeaderShell phone={phone} listOpen={listOpen} onToggleList={onToggleList} onBack={onBack} />
+        )}
         <div className="thread-body">{viewError ? <p className="form-error" role="alert">{viewError}</p> : <p className="muted">Loading…</p>}</div>
       </section>
     );
@@ -269,9 +276,14 @@ export function ThreadView({ sessionId, catalog, phone, listOpen, onToggleList, 
 
   const onSelection = (agent: Agent, next: Selection) => {
     setNotice(null);
-    if (agent !== view.agent) {
+    if (agent !== view.agent && panel) {
+      setNotice('The orchestrator stays on Claude Code. Change its model in Board settings, or here.');
+    } else if (agent !== view.agent) {
       api.startHandoff(target, agent, next).then(refresh, (error: unknown) => setNotice(errorMessage(error)));
     } else if (view.thread) {
+      if (agent !== view.agent) {
+        return;
+      }
       setView({ ...view, selection: next });
       api.setSelection(target, next).then(refresh, (error: unknown) => {
         setNotice(errorMessage(error));
@@ -283,7 +295,8 @@ export function ThreadView({ sessionId, catalog, phone, listOpen, onToggleList, 
   };
 
   return (
-    <section aria-label="Thread" className="thread">
+    <section aria-label={panel ? panelTitle ?? 'Chat' : 'Thread'} className={panel ? 'thread thread-panel' : 'thread'}>
+      {panel ? <PanelHeader title={panelTitle ?? 'Chat'} detail={selectionLabel(view.agent, selection, catalog)} actions={panelActions} /> : (
       <header className="thread-head">
         <ThreadHeaderButtons phone={phone} listOpen={listOpen} onToggleList={onToggleList} onBack={onBack} />
         <div className="thread-title">
@@ -300,6 +313,7 @@ export function ThreadView({ sessionId, catalog, phone, listOpen, onToggleList, 
           ) : null}
         </div>
       </header>
+      )}
 
       <div className="thread-scroll" ref={scroller} onScroll={(event) => {
         const element = event.currentTarget;
@@ -341,6 +355,7 @@ export function ThreadView({ sessionId, catalog, phone, listOpen, onToggleList, 
           agent={view.agent}
           selection={selection}
           existing
+          lockAgent={panel}
           running={view.run.running && !view.run.background}
           canStop={view.run.canInterrupt}
           tokens={tokens}
@@ -372,6 +387,16 @@ export function ThreadHeaderButtons({ phone, listOpen, onToggleList, onBack }: {
     <button type="button" className="icon-btn small" aria-label={listOpen ? 'Hide chat list' : 'Show chat list'} aria-pressed={!listOpen} onClick={onToggleList}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M9 5v14" /></svg>
     </button>
+  );
+}
+
+/** The orchestrator panel's header (design: Board, left panel). */
+export function PanelHeader({ title, detail, actions }: { title: string; detail: string | null; actions?: ReactNode }) {
+  return (
+    <header className="panel-head">
+      <div className="thread-title"><h2>{title}</h2>{detail ? <span className="muted small">{detail}</span> : null}</div>
+      {actions}
+    </header>
   );
 }
 

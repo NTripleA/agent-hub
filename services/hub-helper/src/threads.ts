@@ -12,7 +12,7 @@ import type { CloudCliRest } from './cloudcli/rest.js';
 import type { SessionChannel } from './cloudcli/socket.js';
 import { iso, newId, type Clock, type Db } from './db.js';
 import type { Logger } from './log.js';
-import { hubSendOptions } from './session-options.js';
+import { allowedToolsOf, hubSendOptions } from './session-options.js';
 
 export type Agent = 'claude' | 'codex';
 
@@ -26,6 +26,11 @@ export type StartThreadInput = {
   title?: string | undefined;
   kind?: 'chat' | 'worker' | 'orchestrator' | 'dot';
   cardId?: string | null;
+  /** Board role this session plays, and its "Board rules" allowlist (Claude only). */
+  role?: string | null;
+  allowedTools?: string[];
+  /** Replaces the default first message (preamble + message), for workers whose preamble the dispatcher builds. */
+  rawMessage?: boolean;
 };
 
 export type StartedThread = { threadId: string; threadSessionId: string; cloudcliSessionId: string; hubRef: string };
@@ -40,6 +45,8 @@ export type ThreadSessionRow = {
   effort: string | null;
   permission_mode: string | null;
   started_from_handoff_id: string | null;
+  role: string | null;
+  allowed_tools_json: string;
   hub_ref: string;
   preamble_sent: number;
   hub_tools: number;
@@ -177,16 +184,18 @@ export class ThreadService {
       this.db.prepare(`INSERT INTO threads (id, kind, title, folder, card_id, active_session_id, created_at, updated_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(threadId, kind, title, folder, input.cardId ?? null, threadSessionId, now, now);
-      this.db.prepare(`INSERT INTO thread_sessions (id, thread_id, ordinal, cloudcli_session_id, agent, model, effort, permission_mode, hub_ref,
-                         hub_tools, created_at, last_active_at)
-                       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(threadSessionId, threadId, sessionId, input.agent, input.model ?? null, input.effort ?? null, permissionMode, hubRef,
-          hubTools ? 1 : 0, now, now);
+      this.db.prepare(`INSERT INTO thread_sessions (id, thread_id, ordinal, cloudcli_session_id, agent, role, model, effort, permission_mode,
+                         allowed_tools_json, hub_ref, hub_tools, created_at, last_active_at)
+                       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(threadSessionId, threadId, sessionId, input.agent, input.role ?? null, input.model ?? null, input.effort ?? null, permissionMode,
+          JSON.stringify(input.allowedTools ?? []), hubRef, hubTools ? 1 : 0, now, now);
     })();
 
-    await this.channel.sendMessage(sessionId, `${sessionPreamble(input.agent, hubRef)}\n\n${input.message}`, {
+    const first = input.rawMessage ? input.message.replaceAll('{{HUB_PREAMBLE}}', sessionPreamble(input.agent, hubRef))
+      : `${sessionPreamble(input.agent, hubRef)}\n\n${input.message}`;
+    await this.channel.sendMessage(sessionId, first, {
       ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}),
-      ...hubSendOptions(input.agent, permissionMode),
+      ...hubSendOptions(input.agent, permissionMode, input.allowedTools ?? []),
       ...extraOptions,
     });
     this.log.info('hub session started', { threadId, agent: input.agent });
@@ -236,8 +245,9 @@ export class ThreadService {
   }
 
   /** A new linked session in an existing thread (a forward handoff, section 5). It becomes the thread's active session. */
-  async addSession(threadId: string, input: { agent: Agent; model: string | null; effort: string | null; permissionMode: string; handoffId: string }):
-    Promise<ThreadSessionRow> {
+  async addSession(threadId: string, input: {
+    agent: Agent; model: string | null; effort: string | null; permissionMode: string; handoffId?: string | null; role?: string | null; allowedTools?: string[];
+  }): Promise<ThreadSessionRow> {
     const thread = this.thread(threadId);
     if (!thread) {
       throw new ConflictError('thread not found');
@@ -254,11 +264,11 @@ export class ThreadService {
     const now = iso(this.clock());
     const id = newId(this.clock());
     const ordinal = ((this.db.prepare('SELECT MAX(ordinal) AS n FROM thread_sessions WHERE thread_id = ?').get(threadId) as { n: number | null }).n ?? 0) + 1;
-    this.db.prepare(`INSERT INTO thread_sessions (id, thread_id, ordinal, cloudcli_session_id, agent, model, effort, permission_mode, hub_ref,
-                       started_from_handoff_id, preamble_sent, hub_tools, created_at, last_active_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
-      .run(id, threadId, ordinal, sessionId, input.agent, input.model, input.effort, input.permissionMode, `hub_${randomBytes(12).toString('hex')}`,
-        input.handoffId, hubTools ? 1 : 0, now, now);
+    this.db.prepare(`INSERT INTO thread_sessions (id, thread_id, ordinal, cloudcli_session_id, agent, role, model, effort, permission_mode,
+                       allowed_tools_json, hub_ref, started_from_handoff_id, preamble_sent, hub_tools, created_at, last_active_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
+      .run(id, threadId, ordinal, sessionId, input.agent, input.role ?? null, input.model, input.effort, input.permissionMode,
+        JSON.stringify(input.allowedTools ?? []), `hub_${randomBytes(12).toString('hex')}`, input.handoffId ?? null, hubTools ? 1 : 0, now, now);
     return this.sessionRow(sessionId)!;
   }
 
@@ -272,7 +282,18 @@ export class ThreadService {
    */
   async send(row: ThreadSessionRow, content: string, extra: Record<string, unknown> = {}): Promise<void> {
     const text = row.preamble_sent ? content : `${sessionPreamble(row.agent, row.hub_ref)}\n\n${content}`;
-    await this.channel.sendMessage(row.cloudcli_session_id, text, this.sendOptions(row, extra));
+    // Right after a run ends CloudCLI can still say it's in progress for a moment (seen live): try again for up to 3 s.
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await this.channel.sendMessage(row.cloudcli_session_id, text, this.sendOptions(row, extra));
+        break;
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'RUN_IN_PROGRESS' || attempt >= 6) {
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }
     this.db.prepare('UPDATE thread_sessions SET preamble_sent = 1, last_active_at = ? WHERE id = ?').run(iso(this.clock()), row.id);
     this.db.prepare('UPDATE threads SET updated_at = ? WHERE id = ?').run(iso(this.clock()), row.thread_id);
   }
@@ -281,7 +302,7 @@ export class ThreadService {
   sendOptions(row: ThreadSessionRow, extra: Record<string, unknown> = {}): Record<string, unknown> {
     return {
       ...(row.model ? { model: row.model } : {}), ...(row.effort ? { effort: row.effort } : {}),
-      ...hubSendOptions(row.agent, row.permission_mode),
+      ...hubSendOptions(row.agent, row.permission_mode, allowedToolsOf(row)),
       ...extra,
     };
   }

@@ -17,6 +17,8 @@ import { z } from 'zod';
 
 import { NotApprovableError } from './approvals/approvable.js';
 import type { ApprovalService } from './approvals/service.js';
+import { STAGE_ROLES, type BoardService } from './boards.js';
+import type { CardView } from './contract.js';
 import { iso, newId, type Clock, type Db } from './db.js';
 import type { HubEvents } from './events.js';
 import { mimeFor } from './media.js';
@@ -56,9 +58,59 @@ const TOOLS = {
     description: 'Report the outcome of your task when you finish.',
     input: z.object({ hub_ref: hubRef, status: z.enum(['done', 'blocked', 'needs_review']), summary: z.string().min(1).max(4000) }),
   },
+  // ── Board tools: the orchestrator's (BUILD-PLAN.md section 6) ──
+  list_cards: {
+    description: 'Orchestrator: list the cards on your board, optionally one column.',
+    input: z.object({ hub_ref: hubRef, column: z.enum(['draft', 'ready', 'picked_up', 'needs_you', 'done']).optional() }),
+  },
+  get_card: {
+    description: 'Orchestrator: one card in full: description, stages, dependencies, the latest report and recent events.',
+    input: z.object({ hub_ref: hubRef, key: z.string().min(1).describe('The card key, like AH-012.') }),
+  },
+  create_card: {
+    description: 'Orchestrator: add a card. Stages run in order; each is one worker session. Put it in Ready to start it when its dependencies are done.',
+    input: z.object({
+      hub_ref: hubRef,
+      title: z.string().min(1).max(200),
+      body: z.string().max(20_000).default('').describe('What to do, and how to tell it is done.'),
+      stages: z.array(z.enum(STAGE_ROLES as [string, ...string[]])).min(1).max(6).default(['build']),
+      waits_on: z.array(z.string()).max(20).default([]).describe('Keys of cards that must be done first.'),
+      ready: z.boolean().default(false).describe('true puts it in Ready (it starts by itself); false leaves it in Draft.'),
+    }),
+  },
+  update_card: {
+    description: 'Orchestrator: change a card\'s title, description, stages or dependencies.',
+    input: z.object({
+      hub_ref: hubRef,
+      key: z.string().min(1),
+      title: z.string().min(1).max(200).optional(),
+      body: z.string().max(20_000).optional(),
+      stages: z.array(z.enum(STAGE_ROLES as [string, ...string[]])).min(1).max(6).optional(),
+      waits_on: z.array(z.string()).max(20).optional(),
+    }),
+  },
+  move_card: {
+    description: 'Orchestrator: move a card to draft, ready, needs_you or done. Only the hub moves cards to picked_up.',
+    input: z.object({ hub_ref: hubRef, key: z.string().min(1), to: z.enum(['draft', 'ready', 'needs_you', 'done']) }),
+  },
+  remember_decision: {
+    description: 'Orchestrator: save a decision the user made, so every later worker and plan on this board follows it.',
+    input: z.object({ hub_ref: hubRef, text: z.string().min(3).max(1000), card: z.string().optional().describe('The card it came from, if any.') }),
+  },
 } as const;
 
 type ToolName = keyof typeof TOOLS;
+
+const BOARD_TOOLS = new Set<ToolName>(['list_cards', 'get_card', 'create_card', 'update_card', 'move_card', 'remember_decision']);
+
+const COLUMN_LABEL = { draft: 'Draft', ready: 'Ready', picked_up: 'Picked up', needs_you: 'Needs you', done: 'Done' } as const;
+
+function cardLine(card: CardView): string {
+  const waits = card.deps.filter((dep) => !dep.done).map((dep) => dep.key);
+  return `${card.key} [${COLUMN_LABEL[card.column]}] ${card.title} · stages ${card.pipeline.join(' → ')} (at ${card.pipeline[card.stageIndex] ?? 'end'})`
+    + (waits.length ? ` · waits on ${waits.join(', ')}` : '')
+    + (card.column === 'needs_you' && card.needsYouDetail ? ` · ${card.needsYouDetail}` : '');
+}
 
 export type McpDeps = {
   db: Db;
@@ -66,6 +118,7 @@ export type McpDeps = {
   threads: ThreadService;
   notifier: Notifier;
   events: HubEvents;
+  boards?: BoardService;
   clock?: Clock;
 };
 
@@ -144,6 +197,10 @@ export class McpEndpoint {
       return text('Not an Agent Hub session: this tool does nothing outside sessions Agent Hub started.', true);
     }
 
+    if (BOARD_TOOLS.has(name)) {
+      return this.boardTool(name, session, input);
+    }
+
     try {
       switch (name) {
         case 'request_approval': {
@@ -167,6 +224,60 @@ export class McpEndpoint {
       if (error instanceof NotApprovableError) {
         return text(`Not approvable: ${error.message}`, true);
       }
+      return text((error as Error).message, true);
+    }
+  }
+
+  /** Board tools work only for a board's orchestrator session, on its own board. */
+  private boardTool(name: ToolName, session: { thread_id: string }, input: Record<string, unknown>) {
+    const boards = this.deps.boards;
+    const boardId = boards?.boardForOrchestratorThread(session.thread_id) ?? null;
+    if (!boards || !boardId) {
+      return text('Board tools are for a board\'s orchestrator session only.', true);
+    }
+    const get = <T>(key: string) => input[key] as T;
+    try {
+      switch (name) {
+        case 'list_cards': {
+          const column = get<string | undefined>('column');
+          const cards = boards.cards(boardId).filter((card) => !column || card.column === column);
+          return text(cards.length ? cards.map(cardLine).join('\n') : 'No cards.');
+        }
+        case 'get_card': {
+          const card = boards.cardView(boards.cardByKey(boardId, get<string>('key')).id);
+          const events = boards.events(card.id).slice(-8).map((event) => `${event.at.slice(0, 16).replace('T', ' ')} ${event.actor} ${event.kind} ${JSON.stringify(event.detail)}`);
+          return text([cardLine(card), '', card.body || '(no description)', card.lastSummary ? `\nLatest report: ${card.lastSummary}` : '',
+            events.length ? `\nRecent events:\n${events.join('\n')}` : ''].filter(Boolean).join('\n'));
+        }
+        case 'create_card': {
+          const card = boards.createCard(boardId, {
+            title: get<string>('title'), body: get<string>('body'), pipeline: get<string[]>('stages'), deps: get<string[]>('waits_on'),
+            column: get<boolean>('ready') ? 'ready' : 'draft',
+          }, 'orchestrator');
+          return text(`Created ${cardLine(card)}`);
+        }
+        case 'update_card': {
+          const card = boards.cardByKey(boardId, get<string>('key'));
+          const updated = boards.updateCard(card.id, {
+            title: get<string | undefined>('title'), body: get<string | undefined>('body'), pipeline: get<string[] | undefined>('stages'), deps: get<string[] | undefined>('waits_on'),
+          }, 'orchestrator');
+          return text(`Updated ${cardLine(updated)}`);
+        }
+        case 'move_card': {
+          const card = boards.cardByKey(boardId, get<string>('key'));
+          const moved = boards.updateCard(card.id, { column: get<'draft' | 'ready' | 'needs_you' | 'done'>('to') }, 'orchestrator');
+          return text(`Moved ${cardLine(moved)}`);
+        }
+        case 'remember_decision': {
+          const key = get<string | undefined>('card');
+          const source = key ? boards.cardByKey(boardId, key).id : null;
+          const decision = boards.remember(boardId, get<string>('text'), source);
+          return text(`Remembered: ${decision.text}`);
+        }
+        default:
+          return text('unknown tool', true);
+      }
+    } catch (error) {
       return text((error as Error).message, true);
     }
   }

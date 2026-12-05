@@ -1,9 +1,9 @@
 import type { Metadata } from 'next';
 
-import { Placeholder } from '@/components/Placeholder';
+import { BoardScreen } from '@/components/board/BoardScreen';
 
 export const metadata: Metadata = { title: 'Board · Agent Hub' };
 
-export default function Page() {
-  return <Placeholder title="Board" milestone="M4" what="The board is where the orchestrator plans cards and dispatches workers." />;
+export default function BoardPage() {
+  return <BoardScreen />;
 }

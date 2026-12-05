@@ -23,6 +23,7 @@ const NAV = [
 
 const TABS = [
   { href: '/chats/', label: 'Chats', icon: Icon.Chats },
+  { href: '/board/', label: 'Board', icon: Icon.Board },
   { href: '/inbox/', label: 'Inbox', icon: Icon.Inbox },
   { href: '/settings/', label: 'Settings', icon: Icon.Settings },
 ] as const;

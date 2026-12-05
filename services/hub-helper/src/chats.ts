@@ -49,6 +49,8 @@ export type ChatDeps = {
   log: Logger;
   /** Where "No folder" chats get their own folder (`~/.agent-hub/loose`). */
   looseRoot: string;
+  /** Lines the hub puts before your message in some threads (the orchestrator's board context). */
+  prefixFor?: (threadId: string) => string | null;
   clock?: Clock;
 };
 
@@ -85,13 +87,21 @@ const isAgent = (value: string): value is Agent => value === 'claude' || value =
 
 const PREAMBLE_START = 'You are running in an Agent Hub session.';
 
-/** The hub's first lines carry the hub_ref; they're for the agent, not for you. */
+const CONTEXT_START = '[Agent Hub board context]';
+const CONTEXT_END = '[/Agent Hub board context]';
+
+/** The hub's first lines carry the hub_ref, and an orchestrator's messages the board context; they're for the agent, not for you. */
 export function stripPreamble(content: string): string {
-  if (!content.startsWith(PREAMBLE_START)) {
-    return content;
+  let text = content;
+  if (text.startsWith(PREAMBLE_START)) {
+    const end = text.indexOf('\n\n');
+    text = end === -1 ? '' : text.slice(end + 2);
   }
-  const end = content.indexOf('\n\n');
-  return end === -1 ? '' : content.slice(end + 2);
+  if (text.startsWith(CONTEXT_START)) {
+    const end = text.indexOf(CONTEXT_END);
+    text = end === -1 ? text : text.slice(end + CONTEXT_END.length).replace(/^\s+/, '');
+  }
+  return text;
 }
 
 function within(folder: string, root: string): boolean {
@@ -436,7 +446,9 @@ export class ChatService {
       this.applySelection(row, input.selection);
     }
     const current = this.deps.threads.sessionById(row.id)!;
-    await this.deps.threads.send(current, input.content, input.attachments.length ? { attachments: input.attachments } : {});
+    const prefix = this.deps.prefixFor?.(row.thread_id) ?? null;
+    await this.deps.threads.send(current, prefix ? `${prefix}\n\n${input.content}` : input.content,
+      input.attachments.length ? { attachments: input.attachments } : {});
     this.deps.events.publish({ type: 'thread.changed', id: row.thread_id });
     this.changed();
     return { sessionId: row.cloudcli_session_id, threadId: row.thread_id };

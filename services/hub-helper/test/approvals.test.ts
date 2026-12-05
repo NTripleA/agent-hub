@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { HUB_TOOLS_ALLOWED_FOR_CLAUDE } from '../src/session-options.js';
+
 import { ConflictError } from '../src/approvals/service.js';
 import { addCard, addHubSession, FakeClock, harness, memoryDb, prompt } from './helpers.js';
 
@@ -83,7 +85,7 @@ test('approve after the interrupt: same session continues, and exactly that acti
     permissionMode: 'default',
     enforcePermissionMode: true,
     // Only the hub's own tools are pre-allowed; the approved Bash command still goes through the one-time grant.
-    toolsSettings: { allowedTools: ['mcp__agent-hub__request_review', 'mcp__agent-hub__ask_user', 'mcp__agent-hub__report_result'], disallowedTools: [], skipPermissions: false },
+    toolsSettings: { allowedTools: [...HUB_TOOLS_ALLOWED_FOR_CLAUDE], disallowedTools: [], skipPermissions: false },
   });
   assert.equal(approvalRows(h.db)[0]?.status, 'resuming');
 

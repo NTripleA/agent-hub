@@ -18,6 +18,9 @@
  *   POST /__test/chat/reply   {session, text}        the agent answers: live text, written to history, then complete
  *   POST /__test/chat/running {session, running, background}
  *   GET  /__test/chat/state                 sessions created, scheduled, uploads, cleared contexts
+ *   POST /__test/board/report {key, status, summary}  the card's worker calls report_result, then its turn ends
+ *   POST /__test/board/orchestrator {tool, args}     the orchestrator calls one of its board tools
+ *   GET  /__test/board/state                dispatches
  *
  *   E2E_PORT=3199 HUB_UI_DIR=../../apps/hub-ui/out node --import tsx test/e2e-server.ts
  */
@@ -30,14 +33,17 @@ import { z } from 'zod';
 
 import type { ApprovableAction } from '../src/approvals/approvable.js';
 import { ApprovalService } from '../src/approvals/service.js';
+import { BoardService } from '../src/boards.js';
 import { ChatService } from '../src/chats.js';
 import type { CloudCliEvent } from '../src/cloudcli/socket.js';
 import { openDb, type Db } from '../src/db.js';
 import { HubEvents } from '../src/events.js';
+import { Dispatcher } from '../src/dispatcher.js';
 import { HandoffService } from '../src/handoffs.js';
 import { createHttpServer } from '../src/http.js';
 import { LiveSessions } from '../src/live.js';
 import { McpEndpoint } from '../src/mcp.js';
+import { OrchestratorService } from '../src/orchestrator.js';
 import { findFfmpeg, PeaksService } from '../src/peaks.js';
 import { ThreadService } from '../src/threads.js';
 import { addHubSession, FakeChannel, FakeCloudCli, RecordingNotifier, silentLog } from './helpers.js';
@@ -57,7 +63,15 @@ if (ffmpeg) {
 fs.writeFileSync(path.join(work, 'notes.txt'), 'Loop point near 41:10 may click.\n');
 // Chats: a repo, a plain folder, and the hub's own "no folder" area.
 const repo = path.join(work, 'site');
-fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+fs.mkdirSync(repo);
+// A real repository with one commit: Codex workers get a branch the hub creates for them.
+for (const args of [['init', '-q', '-b', 'main'], ['config', 'user.name', 'E2E'], ['config', 'user.email', 'e2e@localhost']]) {
+  execFileSync('git', args, { cwd: repo });
+}
+fs.writeFileSync(path.join(repo, 'README.md'), '# site\n');
+fs.writeFileSync(path.join(repo, '.gitignore'), '.mcp.json\n');
+execFileSync('git', ['add', '-A'], { cwd: repo });
+execFileSync('git', ['commit', '-qm', 'start'], { cwd: repo });
 const plain = path.join(work, 'thumbnails');
 fs.mkdirSync(plain);
 const loose = path.join(work, 'loose');
@@ -75,6 +89,9 @@ type World = {
   chats: ChatService;
   handoffs: HandoffService;
   threads: ThreadService;
+  boards: BoardService;
+  dispatcher: Dispatcher;
+  orchestrator: OrchestratorService;
 };
 
 /** Seeded chats: a Claude chat with history in the repo, a Codex chat there too, and one in a plain folder. */
@@ -105,8 +122,11 @@ function build(): World {
   const channel = new FakeChannel();
   const notifier = new RecordingNotifier();
   const actions: ApprovableAction[] = [];
+  let dispatcher: Dispatcher | null = null;
   const service = new ApprovalService({
     db, channel, notifier, events, log: silentLog,
+    onStageApproved: ({ cardId, purpose }) => dispatcher?.onStageApproved(cardId, purpose),
+    beforeAction: ({ cardId, cloudcliSessionId }) => dispatcher?.beforeApprovedAction(cardId, cloudcliSessionId),
     rest: {
       session: async (sessionId: string) => ({ sessionId, provider: 'claude', summary: sessionId === 'claude-1' ? 'Fix the build' : 'Publish the release', project: null }),
       activeModel: async () => ({ model: null, effort: null, permissionMode: 'default' }),
@@ -122,10 +142,17 @@ function build(): World {
   const cloud = new FakeCloudCli();
   seedChats(cloud);
   const threads = new ThreadService(db, cloud, channel, `${origin}/mcp`, silentLog);
-  const mcp = new McpEndpoint({ db, approvals: service, threads, notifier, events });
+  const boards = new BoardService({ db, events, channel });
+  const mcp = new McpEndpoint({ db, approvals: service, threads, notifier, events, boards });
   const live = new LiveSessions(channel);
   fs.rmSync(loose, { recursive: true, force: true });
-  const chats = new ChatService({ db, rest: cloud, channel, threads, live, events, log: silentLog, looseRoot: loose });
+  let orchestrator: OrchestratorService | null = null;
+  const chats = new ChatService({
+    db, rest: cloud, channel, threads, live, events, log: silentLog, looseRoot: loose, prefixFor: (threadId) => orchestrator?.prefixFor(threadId) ?? null,
+  });
+  orchestrator = new OrchestratorService(boards, threads, chats);
+  dispatcher = new Dispatcher({ db, boards, threads, channel, live, rest: cloud, events, notifier, log: silentLog });
+  dispatcher.start();
   const handoffs = new HandoffService({
     db, threads, channel, live, events, log: silentLog,
     lastTextFromHistory: async (id) => (await cloud.messages(id, 20, 0)).messages.filter((message) => message.role === 'assistant').at(-1)?.content ?? null,
@@ -136,6 +163,9 @@ function build(): World {
   const send = channel.sendMessage.bind(channel);
   channel.sendMessage = async (sessionId, content, options) => {
     await send(sessionId, content, options);
+    // CloudCLI's transcript has what was sent (the hub strips its own lines when showing it).
+    cloud.sessions.get(sessionId)?.messages.push({ id: `sent-${Date.now()}-${Math.random()}`, sessionId, timestamp: new Date().toISOString(),
+      provider: cloud.sessions.get(sessionId)!.provider, kind: 'text', role: 'user', content });
     if (cloud.sessions.has(sessionId) && !cloud.runningList.some((entry) => entry.sessionId === sessionId)) {
       cloud.runningList.push({ sessionId, provider: cloud.sessions.get(sessionId)!.provider, startedAt: Date.now(), lastSeq: 0 });
     }
@@ -152,7 +182,7 @@ function build(): World {
   addHubSession(db, { sessionId: 'claude-1', agent: 'claude', folder: work, hubRef: 'hub_claude' });
   addHubSession(db, { sessionId: 'codex-1', agent: 'codex', folder: work, hubRef: 'hub_codex' });
   addHubSession(db, { sessionId: 'claude-2', agent: 'claude', folder: work, hubRef: 'hub_review' });
-  return { db, channel, notifier, service, mcp, actions, keepAwake: false, cloud, live, chats, handoffs, threads };
+  return { db, channel, notifier, service, mcp, actions, keepAwake: false, cloud, live, chats, handoffs, threads, boards, dispatcher: dispatcher!, orchestrator };
 }
 
 world = build();
@@ -175,6 +205,8 @@ const app = await createHttpServer({
   get chats() { return world.chats; },
   get handoffs() { return world.handoffs; },
   get live() { return world.live; },
+  get boards() { return world.boards; },
+  get orchestrator() { return world.orchestrator; },
   watchSessions: (ids: string[]) => world.channel.subscribe(ids),
   events,
   log: silentLog,
@@ -207,6 +239,7 @@ const body = <T extends z.ZodType>(schema: T, value: unknown): z.infer<T> => sch
 
 app.post('/__test/reset', async () => {
   world.service.stop();
+  world.dispatcher.stop();
   world = build();
   ranges.length = 0;
   events.publish({ type: 'inbox.changed', id: 'reset', openCount: 0 });
@@ -315,6 +348,37 @@ app.get('/__test/chat/state', async () => ({
   repo,
   plain,
   loose,
+}));
+
+app.post('/__test/board/report', async (request) => {
+  const { key, status, summary } = body(z.object({ key: z.string(), status: z.enum(['done', 'blocked', 'needs_review']), summary: z.string() }), request.body);
+  const worker = world.db.prepare(`SELECT s.hub_ref, s.cloudcli_session_id FROM cards c JOIN dispatches d ON d.card_id = c.id
+      JOIN thread_sessions s ON s.id = d.thread_session_id WHERE c.key = ? ORDER BY d.claimed_at DESC, d.rowid DESC LIMIT 1`).get(key) as
+    { hub_ref: string; cloudcli_session_id: string } | undefined;
+  if (!worker) {
+    throw new Error(`no worker on ${key}`);
+  }
+  await callTool('report_result', { hub_ref: worker.hub_ref, status, summary });
+  chatSeq += 1;
+  emitChat({ kind: 'complete', sessionId: worker.cloudcli_session_id, seq: chatSeq, timestamp: new Date().toISOString(), success: true });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return { ok: true };
+});
+
+app.post('/__test/board/orchestrator', async (request) => {
+  const { tool, args } = body(z.object({ tool: z.string(), args: z.record(z.string(), z.unknown()).default({}) }), request.body);
+  const row = world.db.prepare(`SELECT s.hub_ref FROM boards b JOIN threads t ON t.id = b.orchestrator_thread_id JOIN thread_sessions s ON s.id = t.active_session_id`)
+    .get() as { hub_ref: string } | undefined;
+  if (!row) {
+    throw new Error('no orchestrator yet');
+  }
+  return { text: await callTool(tool, { hub_ref: row.hub_ref, ...args }) };
+});
+
+app.get('/__test/board/state', async () => ({
+  dispatches: world.db.prepare(`SELECT c.key, d.stage_index, d.attempt, d.status, s.agent, s.role FROM dispatches d JOIN cards c ON c.id = d.card_id
+      LEFT JOIN thread_sessions s ON s.id = d.thread_session_id ORDER BY d.rowid`).all(),
+  repo,
 }));
 
 app.get('/__test/state', async () => ({

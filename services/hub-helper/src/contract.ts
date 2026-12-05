@@ -260,12 +260,88 @@ export type ChatHistory = { messages: ChatMessage[]; total: number; hasMore: boo
 
 export type AttachmentRecord = { path: string; name: string; mimeType: string; size: number };
 
+// ── Board (M4) ──────────────────────────────────────────────────────────────
+
+export type BoardRole = 'orchestrator' | 'spec' | 'build' | 'review' | 'research';
+export type StageRole = Exclude<BoardRole, 'orchestrator'>;
+export type CardColumn = 'draft' | 'ready' | 'picked_up' | 'needs_you' | 'done';
+export type NeedsYouReason = 'approval' | 'review' | 'question' | 'error' | 'plan_limit';
+
+export type RoleConfig = {
+  role: BoardRole;
+  agent: Agent;
+  /** null: the agent's default model. */
+  model: string | null;
+  effort: string | null;
+  /** `board_rules` (Claude: ask, except for the allowlist), or a CloudCLI mode the hub offers. */
+  permissionMode: string;
+  /** Tools pre-allowed under "Board rules". Never the shell. */
+  allowedTools: string[];
+};
+
+export type BoardSummary = { id: string; name: string; folder: string; cardPrefix: string; running: number; needsYou: number };
+
+export type BoardDecision = { id: number; text: string; sourceCardKey: string | null; createdAt: string };
+
+export type BoardDetail = BoardSummary & {
+  instructions: string;
+  contextPaths: string[];
+  approvableScripts: string[];
+  maxWorkers: number;
+  gateBeforePush: boolean;
+  gateBeforeExternal: boolean;
+  autoBuildAfterSpec: boolean;
+  rememberDecisions: boolean;
+  onPlanLimit: 'pause' | 'other_agent';
+  /** The orchestrator's chat, once you've written to it. */
+  orchestratorSessionId: string | null;
+  roles: RoleConfig[];
+  decisions: BoardDecision[];
+  /** Tools a role may pre-allow under "Board rules". */
+  allowableTools: string[];
+};
+
+export type CardView = {
+  id: string;
+  key: string;
+  title: string;
+  body: string;
+  column: CardColumn;
+  position: number;
+  pipeline: StageRole[];
+  stageIndex: number;
+  deps: Array<{ id: string; key: string; title: string; done: boolean }>;
+  /** The card's current session, to open in Chats. */
+  sessionId: string | null;
+  /** Working now (picked up): which role, agent and model. */
+  current: { role: StageRole; agent: Agent; model: string | null; attempt: number } | null;
+  /** Who takes the next stage (ready and draft cards). */
+  next: { role: StageRole; agent: Agent } | null;
+  needsYouReason: NeedsYouReason | null;
+  needsYouDetail: string | null;
+  /** The open inbox item for this card, if any. */
+  openItemId: string | null;
+  lastSummary: string | null;
+  stageStartedAt: string | null;
+  /** Stages already done, for the Done column ("built Codex · reviewed Claude"). */
+  doneStages: Array<{ role: StageRole; agent: Agent }>;
+  createdBy: 'user' | 'orchestrator' | 'dot';
+  createdAt: string;
+  updatedAt: string;
+  doneAt: string | null;
+};
+
+export type CardEvent = { id: number; at: string; actor: 'user' | 'orchestrator' | 'worker' | 'helper'; kind: string; detail: Record<string, unknown> };
+
+export type BoardResponse = { board: BoardDetail; cards: CardView[] };
+
 /** Messages on `WS /api/events`. Payloads carry ids only; clients refetch. */
 export type HubChange =
   | { type: 'hello'; openCount: number }
   | { type: 'approval.changed'; id: string; status: string }
   | { type: 'inbox.changed'; id: string; openCount: number }
   | { type: 'card.changed'; id: string }
+  | { type: 'board.changed'; id: string }
   | { type: 'thread.changed'; id: string }
   | { type: 'settings.changed' }
   | { type: 'chats.changed' }
