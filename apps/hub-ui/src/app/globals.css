@@ -442,6 +442,25 @@ select.input { min-height: 38px; }
   .marker-line .mono { width: 60px; }
 }
 
+/* Phone tab bar (below 900 px). */
+.tabbar { display: none; }
+@media (max-width: 899px) {
+  .tabbar {
+    display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 15; background: var(--bg); border-top: 1px solid var(--line);
+    padding: 4px 8px env(safe-area-inset-bottom);
+  }
+  .tabbar a {
+    position: relative; flex: 1; min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    font-size: 11px; color: var(--muted); text-decoration: none; border-radius: 10px;
+  }
+  .tabbar a[aria-current='page'] { color: var(--text); }
+  .tabbar .badge { position: absolute; top: 4px; left: calc(50% + 6px); }
+  body:not([data-fullscreen]) .content { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
+  body:not([data-fullscreen]) .chats { height: calc(100dvh - 60px - env(safe-area-inset-bottom)); }
+  body[data-fullscreen] .tabbar { display: none; }
+  .conn { bottom: calc(72px + env(safe-area-inset-bottom)); }
+}
+
 @media (max-width: 899px) {
   .rail { display: none; }
   .page, .placeholder { padding: 20px 16px; }

@@ -67,6 +67,13 @@ export function ChatsScreen() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  // On a phone an open chat is full screen: the tab bar steps aside (the chat has a back button).
+  const fullScreen = phone === true && (Boolean(route.chat) || route.isNew);
+  useEffect(() => {
+    document.body.toggleAttribute('data-fullscreen', fullScreen);
+    return () => document.body.removeAttribute('data-fullscreen');
+  }, [fullScreen]);
+
   const go = useCallback((next: ChatRoute) => {
     writeRoute(next, true);
     setRoute(next);

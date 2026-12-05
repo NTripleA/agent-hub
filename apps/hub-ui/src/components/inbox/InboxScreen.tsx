@@ -8,7 +8,6 @@
  * Selection lives in `?item=<id>`, so ping links (/inbox/<id>, redirected by
  * hub-helper) open straight onto the item. Every hub change refetches.
  */
-import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 
 import type { InboxCategory, InboxDetail, InboxListItem, InboxListResponse } from '@contract';
@@ -160,7 +159,6 @@ export function InboxScreen() {
         <header className="phone-head">
           <h1>{status === 'active' ? 'Needs you' : 'Resolved'}</h1>
           {status === 'active' && openCount ? <span className="badge" aria-label={`${openCount} waiting`}>{openCount}</span> : null}
-          <Link href="/settings/" className="icon-btn" aria-label="Settings"><Icon.Settings /></Link>
         </header>
         {listError ? <p className="form-error" role="alert">{listError}</p> : null}
         {shown ? (

@@ -1010,7 +1010,7 @@ only becomes a thread on first use:
 **Verified:**
 
 - **Unit tests:** 81 for hub-helper (16 of them for M3). Lint is clean, and both apps typecheck and build.
-- **Browser tests:** 21 (12 inbox, 8 chats on desktop, 1 on phone), passing 3 runs in a row. They cover:
+- **Browser tests:** 22 (12 inbox, 8 chats on desktop, 2 on phone), passing 3 runs in a row. They cover:
   - the list, history and Markdown;
   - sending, which adopts the chat (preamble once), and live events then history;
   - the background-work confirm, and Stop;
@@ -1033,6 +1033,12 @@ only becomes a thread on first use:
   - A DELETE carried a JSON content type with no body, so cancelling a scheduled message failed.
 - **Cleanup:** four leftover M0/M1 test projects in `/tmp/cloudcli-spike` were archived in CloudCLI.
 - **Database backup:** `~/.agent-hub/hub.db` was backed up to `hub.db.bak-pre-m3` before the migration.
+
+**Phone navigation (added after your question, 2026-12-05):** below 900 px the left rail is hidden, and until now only the Inbox
+had a way out (a Settings button), so the phone couldn't get from Chats to the Inbox. There is now a bottom tab bar with Chats,
+Inbox (with the waiting count) and Settings. It hides while a chat is open full screen, which has its own back button. The Inbox's
+Settings button was removed as a duplicate. Dot, Board and Usage join the tab bar when they exist (M4/M5). A browser test covers
+moving between the tabs.
 
 **Not done in M3:**
 

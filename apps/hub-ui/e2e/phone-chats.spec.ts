@@ -34,3 +34,21 @@ test('phone: list, open a chat, send, watch the reply, go back', async ({ page, 
   await page.getByRole('button', { name: 'Back to chats' }).tap();
   await expect(page.getByRole('heading', { level: 1, name: 'Chats' })).toBeVisible();
 });
+
+test('phone: the tab bar moves between Chats, Inbox and Settings, and steps aside in an open chat', async ({ page, request }) => {
+  await hub(request).question('Which colour?');
+  await page.goto('/chats/');
+  const tabs = page.locator('nav.tabbar');
+  await expect(tabs).toBeVisible();
+  await expect(tabs.getByRole('link', { name: /Inbox/ })).toContainText('1');
+  await tabs.getByRole('link', { name: /Inbox/ }).tap();
+  await expect(page).toHaveURL(/\/inbox\//);
+  await expect(page.getByRole('heading', { level: 1, name: 'Needs you' })).toBeVisible();
+  await tabs.getByRole('link', { name: 'Settings' }).tap();
+  await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
+  await tabs.getByRole('link', { name: 'Chats' }).tap();
+  await page.getByRole('link', { name: /Write release notes/ }).tap();
+  await expect(tabs).toBeHidden();
+  await page.getByRole('button', { name: 'Back to chats' }).tap();
+  await expect(tabs).toBeVisible();
+});
