@@ -57,6 +57,10 @@ async function main(): Promise<void> {
   const mcpUrl = `http://${config.host === '::1' ? '[::1]' : config.host}:${config.port}/mcp`;
   const threads = new ThreadService(db, rest, socket, mcpUrl, log);
   const boards = new BoardService({ db, events, channel: socket });
+  const swept = boards.sweepArchived();
+  if (swept > 0) {
+    log.info('closed inbox items of archived boards', { count: swept });
+  }
   let dispatcher: Dispatcher | null = null;
   const approvals = new ApprovalService({
     db, channel: socket, rest, notifier, events, log,

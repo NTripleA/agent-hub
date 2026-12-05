@@ -1268,3 +1268,25 @@ reason})`. The hub builds the command itself and runs it once you approve, as in
 
 - API keys and API spend (deferred, as planned).
 - Telegram buttons (D4: not now).
+
+
+### File permissions are scoped to the session's folder (fixed 2026-12-05)
+
+**Tested at your request.** A Claude worker on "Board rules" was asked to write inside its folder, write outside it, edit a file
+outside it, and write to `../escape.txt`.
+
+- **Before the fix:** `Write` and `Edit` were pre-allowed as bare tool names, and the writes outside the folder (absolute path and
+  `../`) went through without asking. The outside edit failed only because the file hadn't been read first, and `Read` was also
+  pre-allowed. Dot's memory tools used the same mechanism.
+- **The fix:** the hub now sends Claude permission rules scoped to the session's own folder.
+  - The file-editing tools become `Edit(//<folder>/**)`, which covers Edit, MultiEdit, Write and NotebookEdit.
+  - The reading tools become `Read(//<folder>/**)`, which covers Read, Glob, Grep and LS.
+  - Wildcard characters in folder names are escaped. With no folder, no file tool is pre-allowed.
+  - Anything outside the folder falls through to a normal permission prompt in your Inbox.
+- **Verified live, through the running service, after the fix:**
+  - writing and reading inside the folder needed no prompt;
+  - the outside write, the outside read and the `../` write each raised a prompt; the test denied them, and nothing changed on disk;
+  - the same held for a board folder with spaces in its path (`scope two/my repo`), including a new subfolder.
+- **Archiving a board** now also closes its cards' open Inbox items. A leftover from this test was closed at startup.
+- 117 unit tests and 32 browser tests pass; lint is clean. The test boards were archived, their projects archived, and the folders
+  removed.

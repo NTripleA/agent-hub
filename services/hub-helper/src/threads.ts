@@ -197,7 +197,7 @@ export class ThreadService {
       : `${sessionPreamble(input.agent, hubRef)}\n\n${input.message}`;
     await this.channel.sendMessage(sessionId, first, {
       ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}),
-      ...hubSendOptions(input.agent, permissionMode, input.allowedTools ?? []),
+      ...hubSendOptions(input.agent, permissionMode, input.allowedTools ?? [], folder),
       ...extraOptions,
     });
     this.log.info('hub session started', { threadId, agent: input.agent });
@@ -304,7 +304,7 @@ export class ThreadService {
   sendOptions(row: ThreadSessionRow, extra: Record<string, unknown> = {}): Record<string, unknown> {
     return {
       ...(row.model ? { model: row.model } : {}), ...(row.effort ? { effort: row.effort } : {}),
-      ...hubSendOptions(row.agent, row.permission_mode, allowedToolsOf(row)),
+      ...hubSendOptions(row.agent, row.permission_mode, allowedToolsOf(row), this.thread(row.thread_id)?.folder ?? null),
       ...extra,
     };
   }

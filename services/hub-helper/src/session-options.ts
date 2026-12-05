@@ -35,8 +35,47 @@ export const HUB_TOOLS_ALLOWED_FOR_CLAUDE = [
  */
 export const ALLOWABLE_TOOLS = ['Read', 'Glob', 'Grep', 'LS', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'TodoWrite', 'WebSearch', 'WebFetch'] as const;
 
-export function hubSendOptions(agent: 'claude' | 'codex', permissionMode: string | null, allowedTools: readonly string[] = []): Record<string, unknown> {
-  const extra = allowedTools.filter((tool) => (ALLOWABLE_TOOLS as readonly string[]).includes(tool));
+const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS']);
+const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
+
+/** Escapes the characters gitignore-style patterns treat as wildcards, so a folder name is matched literally. */
+const literal = (folder: string) => folder.replace(/[\\*?[\]{}!]/g, (char) => `\\${char}`);
+
+/**
+ * The allowlist as Claude permission rules. File tools are scoped to the session's folder (tested live in M4: a bare
+ * `Write` allowed writes anywhere on the Mac, through absolute paths and `../`). `Read(//<folder>/**)` covers reading
+ * and searching there, `Edit(//<folder>/**)` covers every file-editing tool there; outside the folder Claude asks.
+ * Without a folder, no file tool is pre-allowed.
+ */
+export function scopedAllowlist(allowedTools: readonly string[], folder: string | null): string[] {
+  const rules: string[] = [];
+  const add = (rule: string) => {
+    if (!rules.includes(rule)) {
+      rules.push(rule);
+    }
+  };
+  const base = folder ? `/${literal(folder.replace(/\/+$/, ''))}/**` : null;
+  for (const tool of allowedTools) {
+    if (!(ALLOWABLE_TOOLS as readonly string[]).includes(tool)) {
+      continue;
+    }
+    if (READ_TOOLS.has(tool)) {
+      if (base) {
+        add(`Read(${base})`);
+      }
+    } else if (EDIT_TOOLS.has(tool)) {
+      if (base) {
+        add(`Edit(${base})`);
+      }
+    } else {
+      add(tool);
+    }
+  }
+  return rules;
+}
+
+export function hubSendOptions(agent: 'claude' | 'codex', permissionMode: string | null, allowedTools: readonly string[] = [], folder: string | null = null): Record<string, unknown> {
+  const extra = scopedAllowlist(allowedTools, folder);
   return {
     permissionMode: permissionMode ?? (agent === 'codex' ? 'acceptEdits' : 'default'),
     enforcePermissionMode: true,

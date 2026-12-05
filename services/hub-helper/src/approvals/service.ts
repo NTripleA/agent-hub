@@ -587,7 +587,9 @@ export class ApprovalService {
 
   private sendOptionsFor(cloudcliSessionId: string): Record<string, unknown> {
     const threadSession = this.threadSession(cloudcliSessionId);
-    return threadSession ? hubSendOptions(threadSession.agent, threadSession.permission_mode, allowedToolsOf(threadSession)) : { enforcePermissionMode: true };
+    return threadSession
+      ? hubSendOptions(threadSession.agent, threadSession.permission_mode, allowedToolsOf(threadSession), this.deps.folderFor?.(threadSession.id) ?? null)
+      : { enforcePermissionMode: true };
   }
 
   /** Sends decisions that waited for a turn to end. Only to sessions that aren't running (`idle` lists them). */
@@ -623,7 +625,7 @@ export class ApprovalService {
         permissionMode = null;
       }
     }
-    return hubSendOptions(approval.agent, permissionMode, allowedToolsOf(threadSession));
+    return hubSendOptions(approval.agent, permissionMode, allowedToolsOf(threadSession), threadSession ? this.deps.folderFor?.(threadSession.id) ?? null : null);
   }
 
   private finish(approval: ApprovalRow, status: ApprovalStatus,

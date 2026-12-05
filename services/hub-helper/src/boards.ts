@@ -308,8 +308,22 @@ export class BoardService {
     if (this.deps.db.prepare(`SELECT 1 FROM cards WHERE board_id = ? AND "column" = 'picked_up'`).get(boardId)) {
       throw new ConflictError('a worker is on one of this board\'s cards; wait for it, or move the card out of Picked up first');
     }
-    this.deps.db.prepare('UPDATE boards SET archived_at = ?, updated_at = ? WHERE id = ?').run(this.now(), this.now(), boardId);
+    this.deps.db.transaction(() => {
+      this.deps.db.prepare('UPDATE boards SET archived_at = ?, updated_at = ? WHERE id = ?').run(this.now(), this.now(), boardId);
+      // Its cards' open Inbox items go with it: nothing would act on them any more.
+      this.deps.db.prepare(`UPDATE inbox_items SET status = 'resolved', resolution = 'dismissed', resolved_at = ?
+          WHERE status IN ('open', 'snoozed') AND card_id IN (SELECT id FROM cards WHERE board_id = ?)`).run(this.now(), boardId);
+    })();
+    const openCount = (this.deps.db.prepare("SELECT COUNT(*) AS n FROM inbox_items WHERE status = 'open'").get() as { n: number }).n;
+    this.deps.events.publish({ type: 'inbox.changed', id: boardId, openCount });
     this.deps.events.publish({ type: 'board.changed', id: boardId });
+  }
+
+  /** Closes open Inbox items left on cards of boards archived before archiving did that. */
+  sweepArchived(): number {
+    return this.deps.db.prepare(`UPDATE inbox_items SET status = 'resolved', resolution = 'dismissed', resolved_at = ?
+        WHERE status IN ('open', 'snoozed') AND card_id IN (SELECT c.id FROM cards c JOIN boards b ON b.id = c.board_id WHERE b.archived_at IS NOT NULL)`)
+      .run(this.now()).changes;
   }
 
   setOrchestratorThread(boardId: string, threadId: string): void {

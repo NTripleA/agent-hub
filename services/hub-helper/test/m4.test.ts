@@ -163,7 +163,8 @@ test('a Ready card is picked up: one claimed attempt, a worker brief, the role\'
   }
   assert.equal(first.options.permissionMode, 'default', 'Board rules = Claude default…');
   const allowed = (first.options.toolsSettings as { allowedTools: string[] }).allowedTools;
-  assert.ok(allowed.includes('Edit') && allowed.includes('Read'), '…plus the role\'s file tools');
+  assert.ok(allowed.includes(`Edit(/${w.folder}/**)`) && allowed.includes(`Read(/${w.folder}/**)`), '…plus the role\'s file tools, in its folder only');
+  assert.ok(!allowed.includes('Edit') && !allowed.includes('Write'), 'never a bare file tool (it would allow writes anywhere)');
   assert.ok(!allowed.some((tool) => tool.startsWith('Bash')), 'never the shell');
   assert.ok(fs.existsSync(path.join(w.folder, '.mcp.json')), 'Claude workers get the hub tools');
 
@@ -567,4 +568,17 @@ test('moving a parked card to Done or Draft closes its attempt', async () => {
   w.boards.updateCard(card.id, { column: 'done' }, 'user');
   assert.equal((w.db.prepare('SELECT status FROM dispatches WHERE card_id = ?').get(card.id) as { status: string }).status, 'abandoned');
   assert.deepEqual(w.channel.framesOfType('chat.abort'), [], 'nothing was running, nothing to stop');
+});
+
+test('archiving a board closes its cards\' open Inbox items', async () => {
+  const w = world();
+  const board = setup(w);
+  const card = w.boards.createCard(board.id, { title: 'X', column: 'ready' }, 'user');
+  await w.dispatcher.tick();
+  await tool(w, worker(w, card).hub_ref, 'report_result', { status: 'blocked', summary: 'Need a key' });
+  await endTurn(w, worker(w, card).cloudcli_session_id);
+  assert.equal(w.service.openCount(), 1);
+  w.boards.archive(board.id);
+  assert.equal(w.service.openCount(), 0);
+  assert.equal((w.db.prepare('SELECT resolution FROM inbox_items WHERE card_id = ?').get(card.id) as { resolution: string }).resolution, 'dismissed');
 });

@@ -71,7 +71,7 @@ test('Dot starts in its own folder with a memory file; every message carries its
   assert.match(first.content, /You are Dot, the user's assistant in Agent Hub/);
   assert.match(first.content, /\[Agent Hub board context\][\s\S]*Quiet hours: 22:00–07:00[\s\S]*Site \(SIT\): 0 ready[\s\S]*\n\nWhat is going on\?$/);
   assert.deepEqual((first.options.toolsSettings as { allowedTools: string[] }).allowedTools.filter((tool) => !tool.startsWith('mcp__')),
-    ['Read', 'Glob', 'Grep', 'LS', 'Write', 'Edit', 'MultiEdit']);
+    [`Read(/${folder}/**)`, `Edit(/${folder}/**)`], 'its own folder only');
   assert.equal(w.dot.view().sessionId, sessionId);
 
   w.cloud.addSession(sessionId, { provider: 'claude', folder });
@@ -319,4 +319,12 @@ test('transcripts are found through CloudCLI\'s id mapping (its ids differ from 
   assert.equal(finder.codex('app-codex'), '/x/native-codex.jsonl', 'then the provider\'s id');
   assert.equal(finder.claude('unknown'), null);
   assert.deepEqual(asked, ['codex:native-codex', 'claude:unknown']);
+});
+
+test('pre-allowed file tools become rules for the session\'s folder only (found live: a bare Write allowed writes anywhere)', async () => {
+  const { scopedAllowlist } = await import('../src/session-options.js');
+  assert.deepEqual(scopedAllowlist(['Read', 'Glob', 'Grep', 'LS', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'TodoWrite', 'WebFetch', 'Bash'], '/Users/me/My Projects/site/'),
+    ['Read(//Users/me/My Projects/site/**)', 'Edit(//Users/me/My Projects/site/**)', 'TodoWrite', 'WebFetch']);
+  assert.deepEqual(scopedAllowlist(['Write'], '/tmp/[draft]*'), ['Edit(//tmp/\\[draft\\]\\*/**)'], 'wildcards in a folder name match literally');
+  assert.deepEqual(scopedAllowlist(['Read', 'Write', 'TodoWrite'], null), ['TodoWrite'], 'no folder: no file tool');
 });
