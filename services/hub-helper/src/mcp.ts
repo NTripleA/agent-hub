@@ -38,6 +38,18 @@ const TOOLS = {
       + 'Then end your turn; the hub runs it once if approved and sends you the output as your next message.',
     input: z.object({ hub_ref: hubRef, command: z.string().min(1).max(4000), reason: z.string().max(1000) }),
   },
+  request_install: {
+    description: 'Codex only: ask the user to install dependencies (your sandbox has no network). Exact versions only. '
+      + 'Then end your turn; the hub installs them once if approved (install scripts off unless you ask) and sends you the output.',
+    input: z.object({
+      hub_ref: hubRef,
+      manager: z.enum(['npm', 'pnpm', 'pip', 'cargo']),
+      add: z.array(z.string().min(1).max(214)).max(20).default([]).describe('Packages with exact versions, like left-pad@1.3.0 (pip: requests==2.32.3).'),
+      from_lockfile: z.boolean().default(false).describe('Install what the lockfile (or requirements.txt) lists, instead of or besides adding packages.'),
+      allow_scripts: z.boolean().default(false).describe('Only if a package can\'t work without its install or build scripts; the user sees this.'),
+      reason: z.string().max(1000),
+    }),
+  },
   request_review: {
     description: 'Ask the user to review a deliverable (audio, images, text) before you continue. Then end your turn; '
       + 'their approval or feedback arrives as your next message.',
@@ -209,6 +221,15 @@ export class McpEndpoint {
           }
           const { command, reason } = input as unknown as { command: string; reason: string };
           const approval = await this.deps.approvals.recordAgentRequest(session.id, command, reason);
+          return text(`Recorded as approval ${approval.id}: ${approval.summary}\nEnd your turn now. If the user approves, the hub runs it once and sends you the output as your next message.`);
+        }
+        case 'request_install': {
+          if (session.agent !== 'codex') {
+            return text('Claude sessions can run the install command directly; the user is asked live.', true);
+          }
+          const request = input as unknown as { manager: 'npm' | 'pnpm' | 'pip' | 'cargo'; add: string[]; from_lockfile: boolean; allow_scripts: boolean; reason: string };
+          const approval = await this.deps.approvals.recordInstallRequest(session.id,
+            { manager: request.manager, add: request.add, fromLockfile: request.from_lockfile, allowScripts: request.allow_scripts }, request.reason);
           return text(`Recorded as approval ${approval.id}: ${approval.summary}\nEnd your turn now. If the user approves, the hub runs it once and sends you the output as your next message.`);
         }
         case 'request_review':

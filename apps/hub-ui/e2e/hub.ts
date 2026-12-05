@@ -15,6 +15,7 @@ export function hub(request: APIRequestContext) {
       post<{ requestId: string; approvalId: string; itemId: string }>('/__test/prompt', { session, tool, input }),
     expire: (approvalId: string) => post<{ status: string }>('/__test/expire', { approvalId }),
     codex: (command: string) => post<{ itemId: string; text: string }>('/__test/codex', { command }),
+    install: (add: string[], allowScripts = false) => post<{ itemId: string; text: string }>('/__test/install', { add, allowScripts }),
     review: (title: string, steps: Array<{ ok: boolean; text: string }> = []) => post<{ itemId: string }>('/__test/review', { title, steps }),
     question: (question: string) => post<{ itemId: string }>('/__test/question', { question }),
     busy: (session: string, busy: boolean) => post('/__test/busy', { session, busy }),

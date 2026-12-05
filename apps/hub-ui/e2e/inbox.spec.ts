@@ -184,3 +184,16 @@ test('approving while the agent is still finishing its turn: recorded now, deliv
   await expect(page.getByTestId('outbox-pending')).toHaveCount(0);
   expect((await h.state()).messages).toEqual([expect.objectContaining({ sessionId: 'claude-2', content: 'Approved by you. Continue.' })]);
 });
+
+test('a Codex install request shows the exact steps and any script warning; approving runs it once', async ({ page, request }) => {
+  const h = hub(request);
+  const { itemId } = await h.install(['left-pad@1.3.0'], true);
+  await openItem(page, itemId);
+  await expect(page.getByTestId('item-title')).toHaveText('Codex asks to install: left-pad@1.3.0');
+  await expect(page.getByTestId('exact-input')).toHaveText('npm install --save-exact left-pad@1.3.0');
+  await expect(page.getByTestId('install-note')).toContainText('Runs the packages\' install scripts on this Mac');
+  await page.getByRole('button', { name: 'Approve and run' }).click();
+  await expect(page.getByTestId('approval-status')).toContainText('Approved and run once');
+  const state = await h.state();
+  expect(state.actions.map((action) => action.argv)).toEqual([['npm', 'install', '--save-exact', 'left-pad@1.3.0']]);
+});

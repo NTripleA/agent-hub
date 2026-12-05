@@ -140,7 +140,9 @@ export function sessionPreamble(agent: Agent, hubRef: string): string {
   const codex = [
     'Before you push, open a pull request, upload anything, or do anything outside this folder: call the agent-hub request_approval tool',
     'with the exact command and a one-line reason, then end your turn. Do not try the action yourself. You will get the result as your next message.',
-    'Only `git push`, `gh pr create` and this board\'s registered upload scripts can be approved; for anything else, ask with ask_user.',
+    'Only `git push`, `gh pr create` and this board\'s registered upload scripts can be approved this way.',
+    'Your sandbox has no network: to add or install dependencies, call request_install with exact versions (or from_lockfile) and end your turn.',
+    'For anything else, ask with ask_user.',
   ];
   const claude = ['Gated actions (push, pull requests, uploads) will ask for permission; wait for the answer.'];
   return [...common, ...(agent === 'codex' ? codex : claude)].join('\n');

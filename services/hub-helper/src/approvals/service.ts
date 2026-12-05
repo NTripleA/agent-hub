@@ -24,7 +24,7 @@ import type { Logger } from '../log.js';
 import type { Notifier } from '../telegram.js';
 import { actionHash, summarizeAction } from './action.js';
 import { allowedToolsOf, hubSendOptions } from '../session-options.js';
-import { parseApprovable, runApprovable, type ApprovableAction, type ApprovableResult } from './approvable.js';
+import { parseApprovable, parseInstall, runApprovable, type ApprovableAction, type ApprovableResult, type InstallRequest } from './approvable.js';
 
 export type ApprovalStatus = 'live' | 'interrupting' | 'waiting' | 'resuming' | 'done' | 'rejected' | 'expired' | 'cancelled';
 
@@ -385,6 +385,15 @@ export class ApprovalService {
    * NotApprovableError (approvable.ts) when the command isn't an approvable type.
    */
   async recordAgentRequest(threadSessionId: string, command: string, reason: string | null): Promise<ApprovalRow> {
+    return this.recordAction(threadSessionId, reason, (folder, cardId) => parseApprovable(command, folder, this.deps.uploadScriptsFor?.(cardId) ?? []));
+  }
+
+  /** Codex asks to install dependencies (section 12): the hub builds the command from the request and runs it once you approve. */
+  async recordInstallRequest(threadSessionId: string, request: InstallRequest, reason: string | null): Promise<ApprovalRow> {
+    return this.recordAction(threadSessionId, reason, (folder) => parseInstall(request, folder));
+  }
+
+  private async recordAction(threadSessionId: string, reason: string | null, build: (folder: string, cardId: string | null) => ApprovableAction): Promise<ApprovalRow> {
     const threadSession = this.deps.db.prepare('SELECT * FROM thread_sessions WHERE id = ?').get(threadSessionId) as ThreadSessionRow | undefined;
     if (!threadSession) {
       throw new NotFoundError('unknown hub session');
@@ -394,17 +403,19 @@ export class ApprovalService {
     if (!folder) {
       throw new NotFoundError('the session has no working folder');
     }
-    const action = parseApprovable(command, folder, this.deps.uploadScriptsFor?.(cardId) ?? []);
+    const action = build(folder, cardId);
     const id = newId(this.clock());
     const now = iso(this.clock());
     this.deps.db.prepare(`INSERT INTO approvals (id, cloudcli_session_id, thread_session_id, card_id, agent, source, tool_name, input_json,
         action_hash, summary, reason, interruptible, status, received_at, created_at)
         VALUES (?, ?, ?, ?, ?, 'agent_request', ?, ?, ?, ?, ?, 1, 'waiting', ?, ?)`)
       .run(id, threadSession.cloudcli_session_id, threadSession.id, cardId, threadSession.agent, action.kind,
-        JSON.stringify(action), actionHash(action.kind, action.argv), action.summary, reason, now, now);
+        JSON.stringify(action), actionHash(action.kind, (action.steps ?? [action.argv]).flat()), action.summary, reason, now, now);
     const approval = this.mustGet(id);
     const title = await this.titleFor(threadSession.cloudcli_session_id, cardId);
-    this.createInboxItem(approval, `${AGENT_NAME[threadSession.agent]} asks to run: ${action.summary}`, title);
+    this.createInboxItem(approval, action.kind === 'install_deps'
+      ? `${AGENT_NAME[threadSession.agent]} asks to install: ${action.packages?.length ? action.packages.join(', ') : `the ${action.manager} lockfile`}`
+      : `${AGENT_NAME[threadSession.agent]} asks to run: ${action.summary}`, title);
     if (cardId) {
       this.moveCardToNeedsYou(cardId, 'approval', { approvalId: id });
     }

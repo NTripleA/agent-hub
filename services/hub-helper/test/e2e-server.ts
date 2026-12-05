@@ -9,6 +9,7 @@
  *   POST /__test/prompt   {session, tool, input}   a live permission prompt
  *   POST /__test/expire   {approvalId}             the timeout passes; the turn ends
  *   POST /__test/codex    {command, reason}        a Codex request_approval
+ *   POST /__test/install  {add, allowScripts}      a Codex request_install (npm)
  *   POST /__test/review   {title, steps}           a request_review with a 10-minute mp3
  *   POST /__test/question {question}
  *   POST /__test/busy     {session, busy}          CloudCLI refuses messages (run in progress)
@@ -269,6 +270,14 @@ app.post('/__test/expire', async (request) => {
 app.post('/__test/codex', async (request) => {
   const { command, reason } = body(z.object({ command: z.string(), reason: z.string().default('publish the release') }), request.body);
   const text = await callTool('request_approval', { hub_ref: 'hub_codex', command, reason });
+  await world.service.onEvent({ kind: 'complete', sessionId: 'codex-1', timestamp: new Date().toISOString() });
+  const itemId = (world.db.prepare("SELECT id FROM inbox_items WHERE kind = 'approval' ORDER BY created_at DESC LIMIT 1").get() as { id: string }).id;
+  return { text, itemId };
+});
+
+app.post('/__test/install', async (request) => {
+  const { add, allowScripts } = body(z.object({ add: z.array(z.string()), allowScripts: z.boolean().default(false) }), request.body);
+  const text = await callTool('request_install', { hub_ref: 'hub_codex', manager: 'npm', add, allow_scripts: allowScripts, reason: 'the build needs it' });
   await world.service.onEvent({ kind: 'complete', sessionId: 'codex-1', timestamp: new Date().toISOString() });
   const itemId = (world.db.prepare("SELECT id FROM inbox_items WHERE kind = 'approval' ORDER BY created_at DESC LIMIT 1").get() as { id: string }).id;
   return { text, itemId };

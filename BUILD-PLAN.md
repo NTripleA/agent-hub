@@ -1149,6 +1149,37 @@ moving between the tabs.
 
 **Still open for you:**
 
-- **The "install dependencies" approvable type (section 12).** Not added. A Codex worker that needs a new package says so with
-  `blocked`, and the card lands in Needs you with its question. Say yes and I'll add it.
+- ~~The "install dependencies" approvable type~~ Added 2026-12-05 at your request (see below).
 - **A look at the Board on your Mac and iPhone,** and the go-ahead for M5 (Dot, Settings, Usage).
+
+
+### Install dependencies (added 2026-12-05)
+
+Codex's sandbox has no network, so Codex asks through a new hub tool, `request_install({manager, add, from_lockfile, allow_scripts,
+reason})`. The hub builds the command itself and runs it once you approve, as in section 12.
+
+**Commands it builds:**
+
+| Manager | Adding packages | From the lockfile |
+|---|---|---|
+| npm | `npm install --save-exact --ignore-scripts name@x.y.z…` | `npm ci --ignore-scripts` |
+| pnpm | `pnpm add --save-exact --ignore-scripts …` | `pnpm install --frozen-lockfile --ignore-scripts` |
+| pip | `.venv/bin/pip install --only-binary=:all: name==x.y.z…`, into the project's own `.venv` (created if missing) | `.venv/bin/pip install --only-binary=:all: -r requirements.txt` |
+| cargo | `cargo add name@x.y.z`, then `cargo fetch` | `cargo fetch` |
+
+**Rules:**
+
+- Exact versions from the registry only: no ranges, URLs, git or paths. At most 20 packages per request.
+- "From the lockfile" needs that lockfile to exist.
+- `allow_scripts` drops `--ignore-scripts` (for pip, `--only-binary`), and the Inbox shows a separate warning line for it. Other
+  notes appear the same way: creating a `.venv`, and pip not recording what it installs.
+- The Inbox shows every step exactly. Steps run in order, without a shell, and stop at the first failure; Codex gets the output.
+- Claude workers still run installs themselves, prompted like any command.
+
+**Verified:**
+
+- 4 unit tests: specs and refusals, each manager, steps stopping at a failure, and the tool end to end.
+- 1 browser test: the exact steps, the warning line, and approving.
+- **Live:** a Codex chat (`gpt-6-luna`) asked to install `left-pad@1.3.0`. The hub ran
+  `npm install --save-exact --ignore-scripts left-pad@1.3.0` (exit 0); `node_modules/left-pad` and `package.json` have it. The test
+  project was archived and its folder removed.

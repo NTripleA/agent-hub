@@ -19,9 +19,16 @@ function ToolInput({ approval }: { approval: ApprovalView }) {
   if (approval.source === 'agent_request') {
     // Codex: a parsed, allowlisted command the hub runs itself without a shell.
     const argv = Array.isArray(input.argv) ? (input.argv as string[]) : null;
+    const steps = Array.isArray(input.steps) ? (input.steps as string[][]) : null;
+    const notes = Array.isArray(input.notes) ? (input.notes as string[]) : [];
     return (
       <>
-        <pre className="code" data-testid="exact-input">{str(input.summary) ?? argv?.join(' ') ?? approval.summary}</pre>
+        {input.kind === 'install_deps' && steps ? (
+          <pre className="code" data-testid="exact-input">{steps.map((step) => step.join(' ')).join('\n')}</pre>
+        ) : (
+          <pre className="code" data-testid="exact-input">{str(input.summary) ?? argv?.join(' ') ?? approval.summary}</pre>
+        )}
+        {notes.map((note) => <p key={note} className="status-line live" data-testid="install-note">{note}</p>)}
         <dl className="kv">
           {str(input.cwd) ? <><dt>Runs in</dt><dd className="mono">{String(input.cwd)}</dd></> : null}
           <dt>How</dt><dd>Run once by the hub, as you, without a shell. Codex gets the output as its next message.</dd>
