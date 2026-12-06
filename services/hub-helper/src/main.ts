@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import { ApprovalService } from './approvals/service.js';
 import { BoardService } from './boards.js';
+import { ChatImages } from './chat-images.js';
 import { ChatService } from './chats.js';
 import { CloudCliTokens, loadCloudCliIdentity, StartupError } from './cloudcli/credentials.js';
 import { CloudCliRest } from './cloudcli/rest.js';
@@ -83,8 +84,9 @@ async function main(): Promise<void> {
   const live = new LiveSessions(socket);
   let orchestrator: OrchestratorService | null = null;
   let dot: DotService | null = null;
+  const chatImages = new ChatImages();
   const chats = new ChatService({
-    db, rest, channel: socket, threads, live, events, log, looseRoot: path.join(config.dataDir, 'loose'),
+    db, rest, channel: socket, threads, live, events, log, looseRoot: path.join(config.dataDir, 'loose'), images: chatImages,
     prefixFor: (threadId) => orchestrator?.prefixFor(threadId) ?? dot?.prefixFor(threadId) ?? null,
   });
   orchestrator = new OrchestratorService(boards, threads, chats);
@@ -123,7 +125,7 @@ async function main(): Promise<void> {
 
   const app = await createHttpServer({
     config: { ...config, mcpToken }, db, approvals, threads, mcp, events, log, maxApprovalTimeoutMinutes: maxTimeout,
-    peaks, keepAwake, telegram, uiDir: config.uiDir, chats, handoffs, live, watchSessions: (sessionIds) => socket.subscribe(sessionIds),
+    peaks, keepAwake, telegram, uiDir: config.uiDir, chats, chatImages, handoffs, live, watchSessions: (sessionIds) => socket.subscribe(sessionIds),
     boards, orchestrator, dot, usage,
     accounts: async () => {
       const catalog = await chats.catalog();

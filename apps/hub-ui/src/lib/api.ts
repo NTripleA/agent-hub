@@ -5,7 +5,7 @@
  */
 import type {
   AccountsResponse, Agent, ApiError, AttachmentRecord, DotSettings, DotView, ReminderView, Repeat, UsageResponse, BoardDetail, BoardResponse, BoardSummary, CardColumn, CardEvent, CardView, CatalogResponse, ChatHistory,
-  ChatListResponse, ChatView, HandoffView, HealthResponse, InboxCategory, InboxDetail, InboxListResponse, Peaks, RoleConfig, ScheduledView, Selection,
+  ChatListResponse, ChatView, HandoffView, HiddenChat, HealthResponse, InboxCategory, InboxDetail, InboxListResponse, Peaks, RoleConfig, ScheduledView, Selection,
   SettingsResponse, StageRole,
 } from '@contract';
 
@@ -75,6 +75,10 @@ export const api = {
   // ── Chats ──
   chats: (query: string, signal?: AbortSignal) => request<ChatListResponse>('GET', `/api/chats?q=${encodeURIComponent(query)}`, undefined, signal),
   catalog: (signal?: AbortSignal) => request<CatalogResponse>('GET', '/api/chats/catalog', undefined, signal),
+  hiddenChats: (signal?: AbortSignal) => request<{ chats: HiddenChat[] }>('GET', '/api/chats/hidden', undefined, signal),
+  hideChats: (sessionIds: string[]) => request<{ hidden: number }>('POST', '/api/chats/hide', { sessionIds }),
+  unhideChats: (sessionIds: string[]) => request<{ restored: number }>('POST', '/api/chats/unhide', { sessionIds }),
+  deleteChats: (sessionIds: string[]) => request<{ deleted: number }>('POST', '/api/chats/delete', { sessionIds }),
   chat: (sessionId: string, signal?: AbortSignal) => request<ChatView>('GET', `/api/chats/${encodeURIComponent(sessionId)}`, undefined, signal),
   history: (sessionId: string, limit: number, offset: number, signal?: AbortSignal) =>
     request<ChatHistory>('GET', `/api/chats/${encodeURIComponent(sessionId)}/messages?limit=${limit}&offset=${offset}`, undefined, signal),

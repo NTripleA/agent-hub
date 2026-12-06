@@ -28,6 +28,8 @@ export function hub(request: APIRequestContext) {
       scheduled: Array<{ id: string; sessionId: string; content: string; scheduledFor: string; status: string }>;
       uploads: Array<{ name: string; mimeType: string; size: number }>;
       cleared: string[];
+      archived: string[];
+      deleted: string[];
       subscribed: string[];
       repo: string;
       plain: string;

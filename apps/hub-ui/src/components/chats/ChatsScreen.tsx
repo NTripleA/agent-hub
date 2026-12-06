@@ -8,16 +8,16 @@
  * The open chat lives in the URL (`?chat=<session id>`, or `?new=1`), so a
  * reload or a shared link lands in the same place.
  */
-import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import type { Agent, AttachmentRecord, CatalogResponse, ChatFolder, ChatListResponse, Selection } from '@contract';
+import type { Agent, AttachmentRecord, CatalogResponse, ChatFolder, ChatListResponse, HiddenChat, Selection } from '@contract';
 import { api, errorMessage } from '@/lib/api';
 import { AGENT_LABEL, readRoute, writeRoute, type ChatRoute } from '@/lib/chat';
 import { useHubRefresh } from '@/lib/events';
 import { age } from '@/lib/time';
 import { useNow, usePhoneLayout } from '@/lib/use-media';
 import { Composer } from './Composer';
+import { ImportFolders } from './ImportFolders';
 import { AgentGlyph } from './Timeline';
 import { ThreadHeaderButtons, ThreadHeaderShell, ThreadView } from './ThreadView';
 
@@ -34,6 +34,9 @@ export function ChatsScreen() {
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [listOpen, setListOpen] = useState(true);
   const [version, setVersion] = useState(0);
+  const [foldersOpen, setFoldersOpen] = useState(false);
+  const [showHidden, setShowHidden] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(query), 250);
@@ -79,6 +82,25 @@ export function ChatsScreen() {
     setRoute(next);
   }, []);
 
+  const refresh = useCallback(() => setVersion((value) => value + 1), []);
+
+  /** Hide or delete chats from the list; leaves an open chat that went away. */
+  const manage = useCallback(async (action: 'hide' | 'delete', sessionIds: string[], what: string) => {
+    setActionError(null);
+    if (action === 'delete' && !window.confirm(`Delete ${what}? The conversation history is removed from this Mac for good. Files in the folder aren’t touched.`)) {
+      return;
+    }
+    try {
+      await (action === 'hide' ? api.hideChats(sessionIds) : api.deleteChats(sessionIds));
+      if (route.chat && sessionIds.includes(route.chat)) {
+        go({ chat: null, isNew: false, folder: null });
+      }
+      refresh();
+    } catch (failure) {
+      setActionError(errorMessage(failure));
+    }
+  }, [go, refresh, route.chat]);
+
   if (phone === null) {
     return null;
   }
@@ -100,38 +122,65 @@ export function ChatsScreen() {
           <div className="chat-intro">
             <div>Claude Code and Codex sessions on this Mac, grouped by the folder each one ran in.</div>
             <div className="chat-intro-links">
-              <button type="button" className="link-btn" onClick={() => setVersion((value) => value + 1)}>Rescan</button>
-              <Link href="/settings/#chat-folders">Choose folders</Link>
+              <button type="button" className="link-btn" onClick={refresh}>Rescan</button>
+              <button type="button" className="link-btn" aria-expanded={foldersOpen} onClick={() => setFoldersOpen(!foldersOpen)}>Choose folders</button>
+              {list && (list.hiddenCount > 0 || showHidden) ? (
+                <button type="button" className="link-btn" aria-pressed={showHidden} onClick={() => setShowHidden(!showHidden)}>
+                  {showHidden ? 'Back to chats' : `Hidden (${list.hiddenCount})`}
+                </button>
+              ) : null}
             </div>
+            {foldersOpen ? (
+              <FolderChooser suggestions={(list?.folders ?? []).flatMap((folder) => (folder.folder ? [folder.folder] : []))}
+                onChanged={refresh} onClose={() => setFoldersOpen(false)} />
+            ) : null}
           </div>
           {listError ? <p className="form-error" role="alert">{listError}</p> : null}
-          {list && list.folders.length === 0 ? (
+          {actionError ? <p className="form-error" role="alert">{actionError}</p> : null}
+          {showHidden ? <HiddenList version={version} onChanged={refresh} /> : null}
+          {!showHidden && list && list.folders.length === 0 ? (
             <p className="empty">{debounced ? 'No chats match.' : list.importRoots.length ? 'No chats in the folders you chose.' : 'No Claude Code or Codex chats yet.'}</p>
           ) : null}
           {!list && !listError ? <p className="muted">Loading…</p> : null}
-          {list?.folders.map((folder) => (
-            <div key={folder.folder ?? 'loose'} className="folder">
-              <div className="folder-head" title={folder.folder ?? undefined}>
-                <span>{folder.name}{folder.missing ? <span className="muted"> (folder gone)</span> : null}</span>
-                <span>{KIND_LABEL[folder.kind]}</span>
+          {showHidden ? null : list?.folders.map((folder) => {
+            const ids = folder.chats.map((chat) => chat.sessionId);
+            const count = `${ids.length} chat${ids.length === 1 ? '' : 's'}`;
+            return (
+              <div key={folder.folder ?? 'loose'} className="folder">
+                <div className="folder-head" title={folder.folder ?? undefined}>
+                  <span>{folder.name}{folder.missing ? <span className="muted"> (folder gone)</span> : null}</span>
+                  <span className="folder-tail">
+                    {KIND_LABEL[folder.kind]}
+                    <RowMenu label={`More for the ${folder.name} folder`} items={[
+                      { label: `Hide all ${count}`, run: () => void manage('hide', ids, `all ${count} in ${folder.name}`) },
+                      { label: `Delete all ${count}…`, danger: true, run: () => void manage('delete', ids, `all ${count} in ${folder.name}`) },
+                    ]} />
+                  </span>
+                </div>
+                {folder.chats.map((chat) => {
+                  const current = route.chat === chat.sessionId;
+                  return (
+                    <div key={chat.sessionId} className="chat-row-wrap">
+                      <a href={`?chat=${encodeURIComponent(chat.sessionId)}`} className="chat-row" aria-current={current ? 'true' : undefined}
+                        onClick={(event) => {
+                          event.preventDefault();
+                          go({ chat: chat.sessionId, isNew: false, folder: null });
+                        }}>
+                        <span className={`chat-dot${chat.needsYou ? ' needs' : chat.running ? ' running' : ''}`}
+                          aria-label={chat.needsYou ? `${chat.needsYou} waiting for you` : chat.running ? 'working' : undefined} role={chat.needsYou || chat.running ? 'img' : undefined} />
+                        <span className="chat-title">{chat.title}</span>
+                        <span className="chat-meta"><AgentGlyph agent={chat.agent} />{chat.agent === 'claude' ? 'Claude' : 'Codex'}<span className="muted"> · {age(chat.lastActivity, now)}</span></span>
+                      </a>
+                      <RowMenu label={`More for ${chat.title}`} items={[
+                        { label: 'Hide', run: () => void manage('hide', [chat.sessionId], `“${chat.title}”`) },
+                        { label: 'Delete…', danger: true, run: () => void manage('delete', [chat.sessionId], `“${chat.title}”`) },
+                      ]} />
+                    </div>
+                  );
+                })}
               </div>
-              {folder.chats.map((chat) => {
-                const current = route.chat === chat.sessionId;
-                return (
-                  <a key={chat.sessionId} href={`?chat=${encodeURIComponent(chat.sessionId)}`} className="chat-row" aria-current={current ? 'true' : undefined}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      go({ chat: chat.sessionId, isNew: false, folder: null });
-                    }}>
-                    <span className={`chat-dot${chat.needsYou ? ' needs' : chat.running ? ' running' : ''}`}
-                      aria-label={chat.needsYou ? `${chat.needsYou} waiting for you` : chat.running ? 'working' : undefined} role={chat.needsYou || chat.running ? 'img' : undefined} />
-                    <span className="chat-title">{chat.title}</span>
-                    <span className="chat-meta"><AgentGlyph agent={chat.agent} />{chat.agent === 'claude' ? 'Claude' : 'Codex'}<span className="muted"> · {age(chat.lastActivity, now)}</span></span>
-                  </a>
-                );
-              })}
-            </div>
-          ))}
+            );
+          })}
         </section>
       ) : null}
 
@@ -157,6 +206,117 @@ export function ChatsScreen() {
         )
       ) : null}
     </main>
+  );
+}
+
+/** A "⋯" button with a small menu: hide and delete for a chat or a folder. */
+function RowMenu({ label, items }: { label: string; items: Array<{ label: string; danger?: boolean; run: () => void }> }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) {
+      return undefined;
+    }
+    const close = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !box.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [open]);
+  return (
+    <div className="row-menu" ref={box}>
+      <button type="button" className="row-menu-btn" aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+      </button>
+      {open ? (
+        <div role="menu" className="row-menu-list">
+          {items.map((item) => (
+            <button key={item.label} type="button" role="menuitem" className={item.danger ? 'danger' : undefined}
+              onClick={() => { setOpen(false); item.run(); }}>{item.label}</button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** "Choose folders", right in the sidebar: the same setting as in Settings. */
+function FolderChooser({ suggestions, onChanged, onClose }: { suggestions: string[]; onChanged: () => void; onClose: () => void }) {
+  const [roots, setRoots] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api.settings().then((settings) => setRoots(settings.chatImportRoots), (failure: unknown) => setError(errorMessage(failure)));
+  }, []);
+  const save = async (next: string[]) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setRoots((await api.updateSettings({ chatImportRoots: next })).chatImportRoots);
+      onChanged();
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="folder-chooser" role="group" aria-label="Chat import folders">
+      <span className="hint">List chats from these folders and everything inside them. With none, every folder shows. Chats you started in the hub always show.</span>
+      {roots ? <ImportFolders roots={roots} suggestions={suggestions} busy={busy} onChange={(next) => void save(next)} /> : error ? null : <p className="muted small">Loading…</p>}
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      <button type="button" className="link-btn" onClick={onClose}>Done</button>
+    </div>
+  );
+}
+
+/** Hidden chats: bring one back, or delete it for good. */
+function HiddenList({ version, onChanged }: { version: number; onChanged: () => void }) {
+  const [chats, setChats] = useState<HiddenChat[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    api.hiddenChats(controller.signal).then((next) => setChats(next.chats), (failure: unknown) => {
+      if (!controller.signal.aborted) {
+        setError(errorMessage(failure));
+      }
+    });
+    return () => controller.abort();
+  }, [version]);
+  const act = async (work: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await work();
+      onChanged();
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  };
+  return (
+    <div className="folder" aria-label="Hidden chats" role="region">
+      <div className="folder-head"><span>Hidden chats</span><span>{chats ? chats.length : ''}</span></div>
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {!chats && !error ? <p className="muted small">Loading…</p> : null}
+      {chats?.length === 0 ? <p className="muted small">Nothing hidden.</p> : null}
+      {chats?.map((chat) => (
+        <div key={chat.sessionId} className="hidden-row">
+          <span className="chat-title">{chat.title}<span className="muted small"> · {chat.folderName} · {chat.agent === 'claude' ? 'Claude' : 'Codex'}</span></span>
+          <button type="button" className="btn btn-secondary btn-small" onClick={() => void act(() => api.unhideChats([chat.sessionId]))}>Unhide</button>
+          <button type="button" className="btn btn-ghost btn-small danger-text"
+            onClick={() => {
+              if (window.confirm(`Delete “${chat.title}”? The conversation history is removed from this Mac for good. Files in the folder aren’t touched.`)) {
+                void act(() => api.deleteChats([chat.sessionId]));
+              }
+            }}>Delete</button>
+        </div>
+      ))}
+    </div>
   );
 }
 

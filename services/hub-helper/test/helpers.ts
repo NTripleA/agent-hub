@@ -5,6 +5,7 @@ import { ApprovalService } from '../src/approvals/service.js';
 import {
   CloudCliError, type AuthStatus, type CloudCliProject, type HistoryMessage, type HistoryPage, type ModelOption, type ProviderCapabilities,
   type RecentSession, type RunningSession, type ScheduledMessage, type SessionDetails, type StoredAttachment, type TokenUsage,
+  type ArchivedSession,
 } from '../src/cloudcli/rest.js';
 import type { CloudCliEvent, SessionChannel } from '../src/cloudcli/socket.js';
 import { iso, openDb, type Db } from '../src/db.js';
@@ -245,8 +246,46 @@ export class FakeCloudCli {
     return this.runningList;
   }
 
-  async session(sessionId: string): Promise<SessionDetails> {
+  /** Archived (hidden) sessions keep their data here, out of the lists, until restored or deleted. */
+  archived = new Map<string, FakeSession>();
+  deleted: string[] = [];
+
+  async archiveSession(sessionId: string): Promise<unknown> {
     const session = this.sessions.get(sessionId);
+    if (!session) {
+      throw new CloudCliError(404, 'session not found');
+    }
+    this.sessions.delete(sessionId);
+    this.archived.set(sessionId, session);
+    return {};
+  }
+
+  async restoreSession(sessionId: string): Promise<unknown> {
+    const session = this.archived.get(sessionId);
+    if (!session) {
+      throw new CloudCliError(404, 'session not found');
+    }
+    this.archived.delete(sessionId);
+    this.sessions.set(sessionId, session);
+    return {};
+  }
+
+  async deleteSession(sessionId: string): Promise<unknown> {
+    if (!this.sessions.delete(sessionId) && !this.archived.delete(sessionId)) {
+      throw new CloudCliError(404, 'session not found');
+    }
+    this.deleted.push(sessionId);
+    return {};
+  }
+
+  async archivedSessions(): Promise<ArchivedSession[]> {
+    return [...this.archived].map(([sessionId, session]) => ({
+      sessionId, provider: session.provider, projectPath: session.folder, sessionTitle: sessionId, lastActivity: session.lastActivity,
+    }));
+  }
+
+  async session(sessionId: string): Promise<SessionDetails> {
+    const session = this.sessions.get(sessionId) ?? this.archived.get(sessionId);
     if (!session) {
       throw new CloudCliError(404, 'session not found');
     }

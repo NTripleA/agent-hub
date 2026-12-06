@@ -37,6 +37,15 @@ export type RecentSession = {
   lastActivity: string;
 };
 
+/** One row of `GET /api/providers/sessions/archived`. Its title is the custom name, or else the session id. */
+export type ArchivedSession = {
+  sessionId: string;
+  provider: string;
+  projectPath: string | null;
+  sessionTitle: string;
+  lastActivity: string | null;
+};
+
 /** CloudCLI's normalized history row or live event (server/shared/types.ts, NormalizedMessage). */
 export type HistoryMessage = {
   id: string;
@@ -152,6 +161,24 @@ export class CloudCliRest {
       }
     }
     return all;
+  }
+
+  /** Hides a session from CloudCLI's lists; restorable (CloudCLI calls it archiving). */
+  archiveSession(sessionId: string) {
+    return this.request<unknown>('DELETE', `/api/providers/sessions/${encodeURIComponent(sessionId)}`);
+  }
+
+  /** Deletes a session for good: its row and every transcript file it has lived in. */
+  deleteSession(sessionId: string) {
+    return this.request<unknown>('DELETE', `/api/providers/sessions/${encodeURIComponent(sessionId)}?force=true&deletedFromDisk=true`);
+  }
+
+  restoreSession(sessionId: string) {
+    return this.request<unknown>('POST', `/api/providers/sessions/${encodeURIComponent(sessionId)}/restore`, {});
+  }
+
+  async archivedSessions(): Promise<ArchivedSession[]> {
+    return (await this.request<{ sessions: ArchivedSession[] }>('GET', '/api/providers/sessions/archived')).sessions;
   }
 
   /** History, newest page first: `offset` counts back from the latest message; each page is in time order. */

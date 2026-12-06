@@ -18,9 +18,10 @@ import type {
 import type { SessionChannel } from './cloudcli/socket.js';
 import type {
   Agent, AttachmentRecord, CatalogAgent, CatalogResponse, ChatApprovalMarker, ChatFolder, ChatHistory, ChatListItem, ChatListResponse,
-  ChatMessage, ChatView, FolderKind, PermissionModeOption, ScheduledView, Selection,
+  ChatMessage, ChatView, FolderKind, HiddenChat, PermissionModeOption, ScheduledView, Selection,
 } from './contract.js';
-import { getSetting, iso, type Clock, type Db } from './db.js';
+import { getSetting, iso, setSetting, type Clock, type Db } from './db.js';
+import type { ChatImages } from './chat-images.js';
 import type { HubEvents } from './events.js';
 import { handoffView, type HandoffRow } from './handoffs.js';
 import { toChatMessage, type LiveSessions } from './live.js';
@@ -28,6 +29,10 @@ import type { Logger } from './log.js';
 import { defaultMode, sessionPreamble, UNGATED_MODES, type StartThreadInput, type ThreadService, type ThreadSessionRow } from './threads.js';
 
 export const CHAT_IMPORT_ROOTS_KEY = 'chats.import_roots';
+/** What the hub hid, keyed by the session the list showed: its title and every session it covered (a thread has several). */
+export const HIDDEN_CHATS_KEY = 'chats.hidden';
+
+type HiddenRecord = { title: string; agent: Agent; folder: string | null; hiddenAt: string; sessions: string[] };
 
 /** A 409 with its own code, so the UI can tell "busy" from "background work". */
 export class ChatConflict extends ConflictError {
@@ -37,7 +42,8 @@ export class ChatConflict extends ConflictError {
 }
 
 export type ChatRest = Pick<CloudCliRest, 'projects' | 'recentSessions' | 'messages' | 'tokenUsage' | 'models' | 'capabilities' | 'authStatus'
-  | 'clearContext' | 'scheduledMessages' | 'scheduleMessage' | 'cancelScheduledMessage' | 'uploadAttachment' | 'running' | 'session' | 'activeModel'>;
+  | 'clearContext' | 'scheduledMessages' | 'scheduleMessage' | 'cancelScheduledMessage' | 'uploadAttachment' | 'running' | 'session' | 'activeModel'
+  | 'archiveSession' | 'deleteSession' | 'restoreSession' | 'archivedSessions'>;
 
 export type ChatDeps = {
   db: Db;
@@ -51,6 +57,8 @@ export type ChatDeps = {
   looseRoot: string;
   /** Lines the hub puts before your message in some threads (the orchestrator's board context). */
   prefixFor?: (threadId: string) => string | null;
+  /** Turns history images into hub URLs; without it, images are left out. */
+  images?: ChatImages;
   clock?: Clock;
 };
 
@@ -198,9 +206,15 @@ export class ChatService {
       });
     }
 
+    const hidden = this.hiddenRecords();
+    const hiddenIds = new Set(Object.values(hidden).flatMap((record) => record.sessions));
     const roots = this.importRoots();
     const needle = query.trim().toLowerCase();
     const visible = items.filter((item) => {
+      // Just hidden: CloudCLI's list may still name it for a moment (and a new thread has a short grace).
+      if (hiddenIds.has(item.sessionId)) {
+        return false;
+      }
       // Chats you started or continued in the hub always show; the roots narrow the import of everything else.
       if (!item.fromHub && roots.length > 0 && !(item.folder && roots.some((root) => within(item.folder!, root)))) {
         return false;
@@ -228,7 +242,164 @@ export class ChatService {
     const folders = [...groups.values()]
       .sort((a, b) => (a.kind === 'loose' ? 1 : 0) - (b.kind === 'loose' ? 1 : 0) || b.latest.localeCompare(a.latest))
       .map(({ latest: _latest, ...group }) => ({ ...group, chats: group.chats.sort((a, b) => b.lastActivity.localeCompare(a.lastActivity)) }));
-    return { folders, importRoots: roots };
+    return { folders, importRoots: roots, hiddenCount: Object.keys(hidden).length };
+  }
+
+  // ── Hide, bring back, delete ─────────────────────────────────────────────
+
+  private hiddenRecords(): Record<string, HiddenRecord> {
+    return getSetting<Record<string, HiddenRecord>>(this.deps.db, HIDDEN_CHATS_KEY, {});
+  }
+
+  private saveHidden(records: Record<string, HiddenRecord>): void {
+    setSetting(this.deps.db, HIDDEN_CHATS_KEY, records, this.clock());
+  }
+
+  /** Every CloudCLI session behind a chat in the list: all of a thread's sessions, or the bare one. Boards and Dot aren't chats. */
+  private async targets(sessionId: string): Promise<{ title: string; agent: Agent; folder: string | null; sessions: string[]; threadId: string | null }> {
+    const { threads } = this.deps;
+    const row = threads.sessionRow(sessionId);
+    if (row) {
+      const thread = threads.thread(row.thread_id)!;
+      if (thread.kind !== 'chat') {
+        throw new ConflictError('This session belongs to a board or to Dot; manage it there.');
+      }
+      const sessions = threads.sessionsOf(thread.id);
+      const active = sessions.find((session) => session.id === thread.active_session_id) ?? row;
+      return { title: thread.title, agent: active.agent, folder: thread.folder, sessions: sessions.map((session) => session.cloudcli_session_id), threadId: thread.id };
+    }
+    let details;
+    try {
+      details = await this.deps.rest.session(sessionId);
+    } catch (error) {
+      if ((error as { status?: number }).status === 404) {
+        throw new NotFoundError('chat not found');
+      }
+      throw error;
+    }
+    if (!isAgent(details.provider)) {
+      throw new NotFoundError(`the hub shows Claude Code and Codex chats, not ${details.provider}`);
+    }
+    const folder = details.project ? safeReal(details.project.fullPath ?? details.project.path) : null;
+    return { title: details.summary || 'Untitled chat', agent: details.provider, folder, sessions: [sessionId], threadId: null };
+  }
+
+  /** CloudCLI says "not found" for a session it already forgot: nothing left to do for that one. */
+  private async ignoreMissing(work: Promise<unknown>): Promise<void> {
+    try {
+      await work;
+    } catch (error) {
+      if ((error as { status?: number }).status !== 404) {
+        throw error;
+      }
+    }
+  }
+
+  /** Hides chats from the list (CloudCLI archives them). Nothing is deleted; `unhide` brings them back. */
+  async hide(sessionIds: string[]): Promise<{ hidden: number }> {
+    const records = this.hiddenRecords();
+    let hidden = 0;
+    for (const sessionId of new Set(sessionIds)) {
+      const target = await this.targets(sessionId);
+      for (const id of target.sessions) {
+        await this.ignoreMissing(this.deps.rest.archiveSession(id));
+      }
+      records[sessionId] = { title: target.title, agent: target.agent, folder: target.folder, hiddenAt: iso(this.clock()), sessions: target.sessions };
+      hidden += 1;
+    }
+    this.saveHidden(records);
+    this.deps.events.publish({ type: 'chats.changed' });
+    return { hidden };
+  }
+
+  async unhide(sessionIds: string[]): Promise<{ restored: number }> {
+    const records = this.hiddenRecords();
+    let restored = 0;
+    for (const sessionId of new Set(sessionIds)) {
+      const sessions = records[sessionId]?.sessions ?? (await this.targets(sessionId).catch(() => null))?.sessions ?? [sessionId];
+      for (const id of sessions) {
+        await this.ignoreMissing(this.deps.rest.restoreSession(id));
+      }
+      delete records[sessionId];
+      restored += 1;
+    }
+    this.saveHidden(records);
+    this.deps.events.publish({ type: 'chats.changed' });
+    return { restored };
+  }
+
+  /**
+   * Deletes chats for good: CloudCLI removes each session and its transcript files. A hub thread goes with all its
+   * sessions. Refused while the agent is working, so a run never loses its transcript mid-turn.
+   */
+  async remove(sessionIds: string[]): Promise<{ deleted: number }> {
+    const records = this.hiddenRecords();
+    const planned: Array<{ key: string; sessions: string[]; threadId: string | null }> = [];
+    for (const sessionId of new Set(sessionIds)) {
+      const known = records[sessionId];
+      const target = await this.targets(sessionId).catch((error: unknown) => {
+        if (known && error instanceof NotFoundError) {
+          return { sessions: known.sessions, threadId: null };
+        }
+        throw error;
+      });
+      for (const id of target.sessions) {
+        const run = await this.runState(id);
+        if (run.running) {
+          throw new ChatConflict('An agent is still working in one of these chats. Stop it first, then delete.', 'BUSY');
+        }
+      }
+      planned.push({ key: sessionId, sessions: target.sessions, threadId: target.threadId });
+    }
+    for (const plan of planned) {
+      for (const id of plan.sessions) {
+        await this.ignoreMissing(this.deps.rest.deleteSession(id));
+      }
+      if (plan.threadId) {
+        this.deps.db.prepare('UPDATE threads SET archived_at = ?, updated_at = ? WHERE id = ?').run(iso(this.clock()), iso(this.clock()), plan.threadId);
+      }
+      delete records[plan.key];
+    }
+    this.saveHidden(records);
+    this.deps.events.publish({ type: 'chats.changed' });
+    return { deleted: planned.length };
+  }
+
+  /** Hidden chats: what the hub hid, plus Claude Code and Codex sessions archived in CloudCLI itself. */
+  async hidden(): Promise<HiddenChat[]> {
+    const records = this.hiddenRecords();
+    const archived = await this.deps.rest.archivedSessions();
+    const archivedIds = new Set(archived.map((session) => session.sessionId));
+    const covered = new Set<string>();
+    const out: HiddenChat[] = [];
+    const folderName = (folder: string | null) => (folder === null || isLooseFolder(folder, this.deps.looseRoot) ? 'No folder' : path.basename(folder));
+    let pruned = false;
+    for (const [sessionId, record] of Object.entries(records)) {
+      // Brought back elsewhere (CloudCLI's own UI): not hidden any more.
+      if (!record.sessions.some((id) => archivedIds.has(id))) {
+        delete records[sessionId];
+        pruned = true;
+        continue;
+      }
+      record.sessions.forEach((id) => covered.add(id));
+      out.push({ sessionId, title: record.title, agent: record.agent, folder: record.folder, folderName: folderName(record.folder), hiddenAt: record.hiddenAt });
+    }
+    if (pruned) {
+      this.saveHidden(records);
+    }
+    for (const session of archived) {
+      if (covered.has(session.sessionId) || !isAgent(session.provider)) {
+        continue;
+      }
+      const row = this.deps.threads.sessionRow(session.sessionId);
+      if (row && this.deps.threads.thread(row.thread_id)?.kind !== 'chat') {
+        continue;
+      }
+      const folder = session.projectPath ? safeReal(session.projectPath) : null;
+      const title = row ? this.deps.threads.thread(row.thread_id)!.title : session.sessionTitle && session.sessionTitle !== session.sessionId ? session.sessionTitle : 'Untitled chat';
+      out.push({ sessionId: session.sessionId, title, agent: session.provider, folder, folderName: folderName(folder), hiddenAt: session.lastActivity });
+    }
+    return out.sort((a, b) => (b.hiddenAt ?? '').localeCompare(a.hiddenAt ?? ''));
   }
 
   // ── Catalog ──────────────────────────────────────────────────────────────
@@ -366,6 +537,12 @@ export class ChatService {
     const converted = toChatMessage(message as Record<string, unknown>, message.id);
     if (converted.role === 'user' && converted.content) {
       converted.content = stripPreamble(converted.content);
+    }
+    if (this.deps.images && Array.isArray(message.images) && message.images.length > 0) {
+      const urls = message.images.map((image) => this.deps.images!.register(image)).filter((url): url is string => url !== null);
+      if (urls.length > 0) {
+        converted.images = urls;
+      }
     }
     return converted;
   }

@@ -125,7 +125,16 @@ function UserMessage({ message }: { message: ChatMessage }) {
   }
   return (
     <div className="bubble">
-      {content ? <div className="bubble-text">{content}</div> : null}
+      {content ? <Markdown text={content} /> : null}
+      {message.images?.length ? (
+        <div className="bubble-images">
+          {message.images.map((url, index) => (
+            <a key={url} href={url} target="_blank" rel="noreferrer noopener" aria-label={`Open picture ${index + 1} full size`}>
+              <img src={url} alt={`Picture ${index + 1} sent with this message`} loading="lazy" />
+            </a>
+          ))}
+        </div>
+      ) : null}
       {message.files?.length ? (
         <div className="bubble-files">{message.files.map((file, index) => <span key={index} className="pill">{file.name ?? file.path?.split('/').at(-1) ?? 'file'}</span>)}</div>
       ) : null}

@@ -12,6 +12,7 @@ import type { AccountsResponse, BoardSummary, CatalogResponse, DotSettings, Heal
 import { api, errorMessage } from '@/lib/api';
 import { macSummary, macTone, useMacStatus } from '@/lib/mac';
 import { useHubRefresh } from '@/lib/events';
+import { ImportFolders } from './chats/ImportFolders';
 
 export function SettingsScreen() {
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
@@ -21,7 +22,6 @@ export function SettingsScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [newRoot, setNewRoot] = useState('');
   const [accounts, setAccounts] = useState<AccountsResponse | null>(null);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
@@ -233,40 +233,11 @@ export function SettingsScreen() {
           Chats lists Claude Code and Codex sessions from these folders and everything inside them. With none chosen, it lists every
           folder CloudCLI knows. Chats you started or continued in the hub always show.
         </span>
-        {settings.chatImportRoots.length === 0 ? (
-          <p className="muted small" data-testid="roots-empty">All folders (the default)</p>
-        ) : (
-          <div className="roots">
-            {settings.chatImportRoots.map((root) => (
-              <div key={root} className="root-row">
-                <span className="mono">{root}</span>
-                <button type="button" className="btn btn-ghost btn-small" disabled={busy !== null}
-                  onClick={() => void run('roots', async () => {
-                    setSettings(await api.updateSettings({ chatImportRoots: settings.chatImportRoots.filter((other) => other !== root) }));
-                    return null;
-                  })}>
-                  Remove
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-        <form className="field-row" onSubmit={(event) => {
-          event.preventDefault();
-          const value = newRoot.trim();
-          if (!value) {
-            return;
-          }
-          void run('roots', async () => {
-            setSettings(await api.updateSettings({ chatImportRoots: [...settings.chatImportRoots, value] }));
-            setNewRoot('');
+        <ImportFolders roots={settings.chatImportRoots} busy={busy !== null}
+          onChange={(roots) => void run('roots', async () => {
+            setSettings(await api.updateSettings({ chatImportRoots: roots }));
             return null;
-          });
-        }}>
-          <label htmlFor="new-root" className="visually-hidden">Folder to add</label>
-          <input id="new-root" className="input input-wide mono" placeholder="~/My Projects" value={newRoot} onChange={(event) => setNewRoot(event.target.value)} />
-          <button type="submit" className="btn btn-secondary" disabled={busy !== null || !newRoot.trim()}>Add</button>
-        </form>
+          })} />
       </section>
 
       <section className="section" aria-labelledby="accounts">

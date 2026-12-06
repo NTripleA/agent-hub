@@ -18,7 +18,7 @@
  *   POST /__test/chat/event   {session, event}       a live CloudCLI event for a chat
  *   POST /__test/chat/reply   {session, text}        the agent answers: live text, written to history, then complete
  *   POST /__test/chat/running {session, running, background}
- *   GET  /__test/chat/state                 sessions created, scheduled, uploads, cleared contexts
+ *   GET  /__test/chat/state                 sessions created, scheduled, uploads, cleared contexts, archived, deleted
  *   POST /__test/board/report {key, status, summary}  the card's worker calls report_result, then its turn ends
  *   POST /__test/board/orchestrator {tool, args}     the orchestrator calls one of its board tools
  *   GET  /__test/board/state                dispatches
@@ -37,6 +37,7 @@ import { z } from 'zod';
 import type { ApprovableAction } from '../src/approvals/approvable.js';
 import { ApprovalService } from '../src/approvals/service.js';
 import { BoardService } from '../src/boards.js';
+import { ChatImages } from '../src/chat-images.js';
 import { ChatService } from '../src/chats.js';
 import type { CloudCliEvent } from '../src/cloudcli/socket.js';
 import { openDb, type Db } from '../src/db.js';
@@ -118,9 +119,20 @@ function seedChats(cloud: FakeCloudCli): void {
   cloud.say('chat-codex', 'assistant', 'Here is a draft.');
   cloud.addSession('chat-thumbs', { provider: 'claude', folder: plain, title: 'Thumbnail style tests', lastActivity: at(120) });
   cloud.say('chat-thumbs', 'user', 'Try a darker background');
+  // A screenshot sent with a message (Claude keeps it inline as base64), and a reply with a table.
+  cloud.sessions.get('chat-thumbs')!.messages.push(
+    { id: 'img1', sessionId: 'chat-thumbs', timestamp: at(110), provider: 'claude', kind: 'text', role: 'user', content: 'Like this one?',
+      images: [{ data: `data:image/png;base64,${TINY_PNG}` }] },
+    { id: 'tbl1', sessionId: 'chat-thumbs', timestamp: at(109), provider: 'claude', kind: 'text', role: 'assistant',
+      content: 'Two options:\n\n| Style | Contrast |\n|---|:---:|\n| Dark | **high** |\n| Muted | low |' },
+  );
 }
 
+// A 4×4 red PNG.
+const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEklEQVR4nGP4z8CAB+GTG8HSALfKY52fTcuYAAAAAElFTkSuQmCC';
+
 const events = new HubEvents();
+const chatImages = new ChatImages();
 const ranges: string[] = [];
 let world: World;
 
@@ -173,7 +185,7 @@ function build(): World {
   let orchestrator: OrchestratorService | null = null;
   let dot: DotService | null = null;
   const chats = new ChatService({
-    db, rest: cloud, channel, threads, live, events, log: silentLog, looseRoot: loose,
+    db, rest: cloud, channel, threads, live, events, log: silentLog, looseRoot: loose, images: chatImages,
     prefixFor: (threadId) => orchestrator?.prefixFor(threadId) ?? dot?.prefixFor(threadId) ?? null,
   });
   orchestrator = new OrchestratorService(boards, threads, chats);
@@ -235,6 +247,7 @@ const app = await createHttpServer({
   get mcp() { return world.mcp; },
   get threads() { return world.threads; },
   get chats() { return world.chats; },
+  chatImages,
   get handoffs() { return world.handoffs; },
   get live() { return world.live; },
   get boards() { return world.boards; },
@@ -390,6 +403,8 @@ app.post('/__test/chat/running', async (request) => {
 
 app.get('/__test/chat/state', async () => ({
   created: world.cloud.created,
+  archived: [...world.cloud.archived.keys()],
+  deleted: world.cloud.deleted,
   scheduled: world.cloud.scheduled,
   uploads: world.cloud.uploads,
   cleared: world.cloud.cleared,

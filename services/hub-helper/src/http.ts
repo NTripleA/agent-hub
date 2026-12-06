@@ -24,6 +24,7 @@ import { NotApprovableError } from './approvals/approvable.js';
 import { ConflictError, NotFoundError, type ApprovalService, type Via } from './approvals/service.js';
 import type { HubConfig } from './config.js';
 import type { BoardService } from './boards.js';
+import type { ChatImages } from './chat-images.js';
 import { CHAT_IMPORT_ROOTS_KEY, ChatConflict, type ChatService } from './chats.js';
 import type { AccountsResponse, ClientFrame, DotSettings, HubChange, KeepAwakeState, SettingsResponse } from './contract.js';
 import type { DotService } from './dot.js';
@@ -61,6 +62,8 @@ export type HttpDeps = {
   /** The built hub-ui (`apps/hub-ui/out`); null serves a "not built" page. */
   uiDir?: string | null;
   chats?: ChatService;
+  /** History pictures handed out by the chat service. */
+  chatImages?: ChatImages;
   handoffs?: HandoffService;
   live?: LiveSessions;
   /** Subscribes hub-helper's CloudCLI socket to these sessions, so a watched run's events arrive. */
@@ -459,6 +462,22 @@ function registerChatRoutes(app: FastifyInstance, deps: HttpDeps): void {
   });
 
   app.get('/api/chats/catalog', async () => chats().chats.catalog());
+
+  const many = z.object({ sessionIds: z.array(z.string().min(1).max(200)).min(1).max(500) });
+  app.get('/api/chats/hidden', async () => ({ chats: await chats().chats.hidden() }));
+  app.post('/api/chats/hide', async (request) => chats().chats.hide(many.parse(request.body).sessionIds));
+  app.post('/api/chats/unhide', async (request) => chats().chats.unhide(many.parse(request.body).sessionIds));
+  app.post('/api/chats/delete', async (request) => chats().chats.remove(many.parse(request.body).sessionIds));
+
+  // History pictures (chat-images.ts): only ids a history page handed out, never a path.
+  app.get('/api/chat-images/:file', async (request, reply) => {
+    const { file } = z.object({ file: z.string().regex(/^[0-9a-f]{32}(\.[a-z]{3,4})?$/) }).parse(request.params);
+    const image = deps.chatImages?.get(file.slice(0, 32)) ?? null;
+    if (!image) {
+      return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'image not found; reload the chat' } });
+    }
+    return reply.type(image.type).header('cache-control', 'private, max-age=86400').send(image.bytes);
+  });
 
   app.post('/api/chats', async (request) => {
     const body = z.object({

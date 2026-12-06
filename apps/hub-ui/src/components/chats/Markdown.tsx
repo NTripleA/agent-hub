@@ -1,6 +1,6 @@
 /**
  * The Markdown agents write: paragraphs, headings, lists, quotes, fenced code,
- * inline code, bold, italics and links. Built as React elements, never as
+ * tables, inline code, bold, italics and links. Built as React elements, never as
  * HTML, so nothing an agent writes can run in the page. Links open only for
  * http(s) and mailto.
  */
@@ -12,7 +12,19 @@ type Block =
   | { type: 'list'; ordered: boolean; items: string[] }
   | { type: 'quote'; text: string }
   | { type: 'rule' }
+  | { type: 'table'; head: string[]; align: Array<'left' | 'center' | 'right' | null>; rows: string[][] }
   | { type: 'para'; text: string };
+
+const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+
+/** A row's cells: outer pipes dropped, `\|` kept as a literal pipe. */
+function cells(line: string): string[] {
+  const inner = line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '');
+  return inner.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, '|'));
+}
+
+const isTableStart = (lines: string[], index: number) => lines[index]!.includes('|') && index + 1 < lines.length && TABLE_RULE.test(lines[index + 1]!)
+  && lines[index + 1]!.includes('-');
 
 function blocks(source: string): Block[] {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
@@ -48,6 +60,18 @@ function blocks(source: string): Block[] {
       index += 1;
       continue;
     }
+    if (isTableStart(lines, index)) {
+      const head = cells(line);
+      const align = cells(lines[index + 1]!).map((cell) => (cell.startsWith(':') && cell.endsWith(':') ? 'center' : cell.endsWith(':') ? 'right' : cell.startsWith(':') ? 'left' : null));
+      const rows: string[][] = [];
+      index += 2;
+      while (index < lines.length && lines[index]!.trim() && lines[index]!.includes('|')) {
+        rows.push(cells(lines[index]!));
+        index += 1;
+      }
+      out.push({ type: 'table', head, align, rows });
+      continue;
+    }
     const bullet = /^\s*([-*+]|\d+[.)])\s+/;
     if (bullet.test(line)) {
       const ordered = /^\s*\d/.test(line);
@@ -75,7 +99,7 @@ function blocks(source: string): Block[] {
     }
     const para: string[] = [];
     while (index < lines.length && lines[index]!.trim() && !/^\s*(`{3,}|~{3,})/.test(lines[index]!) && !/^#{1,6}\s/.test(lines[index]!)
-      && !(para.length > 0 && bullet.test(lines[index]!))) {
+      && !(para.length > 0 && bullet.test(lines[index]!)) && !isTableStart(lines, index)) {
       para.push(lines[index]!);
       index += 1;
     }
@@ -144,6 +168,23 @@ export function Markdown({ text }: { text: string }) {
             return <blockquote key={key}>{withBreaks(block.text, key)}</blockquote>;
           case 'rule':
             return <hr key={key} />;
+          case 'table':
+            return (
+              <div key={key} className="md-table-wrap">
+                <table>
+                  <thead><tr>{block.head.map((cell, cellIndex) => <th key={cellIndex} style={{ textAlign: block.align[cellIndex] ?? undefined }}>{inline(cell, `${key}-h${cellIndex}`)}</th>)}</tr></thead>
+                  <tbody>
+                    {block.rows.map((row, rowIndex) => (
+                      <tr key={rowIndex}>
+                        {block.head.map((_, cellIndex) => (
+                          <td key={cellIndex} style={{ textAlign: block.align[cellIndex] ?? undefined }}>{inline(row[cellIndex] ?? '', `${key}-${rowIndex}-${cellIndex}`)}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
           default:
             return <p key={key}>{withBreaks(block.text, key)}</p>;
         }

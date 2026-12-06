@@ -158,7 +158,10 @@ export type ChatFolder = {
   chats: ChatListItem[];
 };
 
-export type ChatListResponse = { folders: ChatFolder[]; importRoots: string[] };
+export type ChatListResponse = { folders: ChatFolder[]; importRoots: string[]; hiddenCount: number };
+
+/** A chat hidden from the list (archived in CloudCLI): it can come back, or be deleted. */
+export type HiddenChat = { sessionId: string; title: string; agent: Agent; folder: string | null; folderName: string; hiddenAt: string | null };
 
 export type PermissionModeOption = { value: string; label: string; description: string };
 
@@ -261,6 +264,8 @@ export type ChatMessage = {
   contextCleared?: boolean;
   isCompactSummary?: boolean;
   files?: Array<{ name?: string; path?: string }>;
+  /** Pictures sent with the message, as hub URLs (`/api/chat-images/<id>`). */
+  images?: string[];
   seq?: number;
   /** Live `status` events: the token budget. */
   tokenBudget?: { used?: number; total?: number };

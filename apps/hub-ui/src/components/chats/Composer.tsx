@@ -5,11 +5,12 @@
  * Tab cycles the permission modes. Attach, token meter, clear context
  * (Claude only), schedule, and the agent and model picker sit underneath.
  */
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 
 import type { Agent, AttachmentRecord, CatalogResponse, Selection } from '@contract';
 import { api, errorMessage } from '@/lib/api';
 import { AGENT_LABEL, compactNumber, modeLabel, selectionLabel } from '@/lib/chat';
+import { MarkdownInput } from './MarkdownInput';
 import { AgentGlyph } from './Timeline';
 import { Picker } from './Picker';
 
@@ -48,6 +49,9 @@ export function Composer(props: Props) {
   const [when, setWhen] = useState(() => localInputValue(new Date(Date.now() + 3_600_000)));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  /** Thumbnails for attached pictures, by stored path (local object URLs, freed when removed or sent). */
+  const [previews, setPreviews] = useState<Record<string, string>>({});
   const fileInput = useRef<HTMLInputElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
 
@@ -64,6 +68,7 @@ export function Composer(props: Props) {
       if (await props.onSend(text, attachments)) {
         setText('');
         setAttachments([]);
+        dropPreviews();
       }
     } catch (failure) {
       setError(errorMessage(failure));
@@ -91,7 +96,23 @@ export function Composer(props: Props) {
     }
   };
 
-  const addFiles = async (files: FileList | null) => {
+  const previewsRef = useRef(previews);
+  previewsRef.current = previews;
+  useEffect(() => () => Object.values(previewsRef.current).forEach((url) => URL.revokeObjectURL(url)), []);
+  const dropPreviews = (path?: string) => {
+    setPreviews((current) => {
+      const next = { ...current };
+      for (const key of path === undefined ? Object.keys(current) : [path]) {
+        if (next[key]) {
+          URL.revokeObjectURL(next[key]);
+          delete next[key];
+        }
+      }
+      return next;
+    });
+  };
+
+  const addFiles = async (files: FileList | File[] | null) => {
     if (!files) {
       return;
     }
@@ -105,6 +126,9 @@ export function Composer(props: Props) {
       try {
         const stored = await api.upload(file);
         setAttachments((current) => [...current, stored]);
+        if (file.type.startsWith('image/')) {
+          setPreviews((current) => ({ ...current, [stored.path]: URL.createObjectURL(file) }));
+        }
       } catch (failure) {
         setError(`${file.name}: ${errorMessage(failure)}`);
       } finally {
@@ -115,6 +139,22 @@ export function Composer(props: Props) {
       fileInput.current.value = '';
     }
   };
+
+  /** Pictures (or files) pasted from the clipboard: a screenshot, an image copied in a browser. Text pastes as usual. */
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.clipboardData.files);
+    if (files.length === 0 || blocked) {
+      return;
+    }
+    if (!event.clipboardData.getData('text/plain')) {
+      event.preventDefault();
+    }
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
+    void addFiles(files.map((file, index) => (file.name && file.name !== 'image.png'
+      ? file : new File([file], `pasted-${stamp}${files.length > 1 ? `-${index + 1}` : ''}.${file.type.split('/')[1] || 'png'}`, { type: file.type }))));
+  };
+
+  const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer.types).includes('Files');
 
   const schedule = async () => {
     if (!props.onSchedule || !text.trim()) {
@@ -167,20 +207,44 @@ export function Composer(props: Props) {
         </div>
       ) : null}
 
-      <form className="composer" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      <form className={`composer${dragging ? ' dragging' : ''}`} onSubmit={(event) => { event.preventDefault(); void submit(); }}
+        onDragOver={(event) => {
+          if (hasFiles(event) && !blocked) {
+            event.preventDefault();
+            setDragging(true);
+          }
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            setDragging(false);
+          }
+        }}
+        onDrop={(event) => {
+          if (hasFiles(event)) {
+            event.preventDefault();
+            setDragging(false);
+            if (!blocked) {
+              void addFiles(event.dataTransfer.files);
+            }
+          }
+        }}>
         <label htmlFor="thread-msg" className="visually-hidden">Message {AGENT_LABEL[agent]}</label>
         {attachments.length > 0 || uploading > 0 ? (
           <div className="attachments">
             {attachments.map((file, index) => (
-              <span key={file.path} className="attachment">
-                {file.name}
-                <button type="button" aria-label={`Remove ${file.name}`} onClick={() => setAttachments(attachments.filter((_, other) => other !== index))}>×</button>
+              <span key={file.path} className={`attachment${previews[file.path] ? ' has-thumb' : ''}`}>
+                {previews[file.path] ? <img src={previews[file.path]} alt="" className="attachment-thumb" /> : null}
+                <span className="attachment-name">{file.name}</span>
+                <button type="button" aria-label={`Remove ${file.name}`} onClick={() => {
+                  setAttachments(attachments.filter((_, other) => other !== index));
+                  dropPreviews(file.path);
+                }}>×</button>
               </span>
             ))}
             {uploading > 0 ? <span className="attachment muted">Uploading…</span> : null}
           </div>
         ) : null}
-        <textarea id="thread-msg" ref={area} rows={2} value={text} onChange={(event) => setText(event.target.value)} onKeyDown={onKeyDown}
+        <MarkdownInput id="thread-msg" ref={area} value={text} onChange={setText} onKeyDown={onKeyDown} onPaste={onPaste}
           placeholder={blocked ?? (running ? `${AGENT_LABEL[agent]} is working…` : `Message ${AGENT_LABEL[agent]}`)} disabled={Boolean(blocked)} />
         <div className="composer-bar">
           <input ref={fileInput} type="file" multiple hidden onChange={(event) => void addFiles(event.target.files)} />
@@ -229,7 +293,7 @@ export function Composer(props: Props) {
             </button>
           )}
         </div>
-        <div className="composer-hint">Enter to send · Shift+Enter for a new line{modes.length > 1 ? ' · Tab to change modes' : ''}</div>
+        <div className="composer-hint">Enter to send · Shift+Enter for a new line{modes.length > 1 ? ' · Tab to change modes' : ''} · Paste or drop images</div>
       </form>
       {error ? <p className="form-error" role="alert">{error}</p> : null}
     </div>
