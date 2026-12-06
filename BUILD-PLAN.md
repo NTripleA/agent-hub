@@ -1350,3 +1350,21 @@ memory. They show in the Inbox as they were.
   already open.
 - **Tests:** 1 unit test (battery, power without a display, power with one, keep-awake off, unreadable). 1 phone browser test
   (the chip, the Settings verdict, and going offline and back).
+
+**Your choices (2026-12-06):** D, the Pi watchdog: done. C (`disablesleep`): skipped. A and B (lid open, or power plus an
+external display or a dummy plug) are always available.
+
+**The Pi watchdog:**
+- **The script** is `services/hub-helper/scripts/watchdog.sh`, installed on the Pi as `~/.local/bin/agent-hub-watchdog.sh`. Cron
+  runs it every 3 minutes, and it logs to `~/.local/state/agent-hub-watchdog/log`.
+- **What it does:** it asks the hub's `/api/health` over Tailscale. The Pi belongs to the same Tailscale user, so it passes the owner
+  check. After 2 misses in a row (about 6 minutes) it sends one Telegram message, "your Mac stopped answering at about HH:MM", and
+  when the hub answers again, "your Mac is answering again (it was unreachable for about N min)".
+- **Quiet hours** (22:00–07:00) hold messages back; an outage still going when they end is reported then.
+- **Config** is `~/.config/agent-hub-watchdog/env` on the Pi (mode 600): the hub's URL, the Telegram bot token and chat ID, quiet
+  hours, and the threshold.
+  - **This is a second copy of the bot token,** on the Pi. If you change the token, update it there too.
+  - The script never prints the token, and passes it to `curl` on stdin, so it doesn't show in the process list.
+- **Checks:** a dry run on the Mac covered down, alert once, back, and quiet hours. On the Pi, the first run saw the hub up, and a test
+  message from the Pi reached Telegram (HTTP 200).
+- **To remove it:** on the Pi, run `crontab -l | grep -v agent-hub-watchdog | crontab -`, then delete the two files.
