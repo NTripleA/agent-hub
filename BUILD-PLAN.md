@@ -1290,3 +1290,37 @@ outside it, and write to `../escape.txt`.
 - **Archiving a board** now also closes its cards' open Inbox items. A leftover from this test was closed at startup.
 - 117 unit tests and 32 browser tests pass; lint is clean. The test boards were archived, their projects archived, and the folders
   removed.
+
+
+## 18. Hardening (2026-12-06)
+
+### Backups
+
+- **Private backup on GitHub:** `agent-hub-backup` (private) holds `hub` and `fix/codex-stop-process-group` as they were before the
+  history rewrite, and the tag `backup/pre-hardening`.
+- **Time Machine:** `tmutil destinationinfo` says **no destination is configured**, so Time Machine backs up nothing on this Mac.
+  `~/.agent-hub` isn't excluded (`tmutil isexcluded`: Included), so it would be covered once a destination exists. Until then, the
+  nightly copies below are the only backup, and they sit on the same disk.
+- **Nightly database backup:** `services/hub-helper/scripts/backup-db.sh`, run by the user agent `com.agent-hub.backup` at 03:30
+  (launchd runs a missed time when the Mac wakes).
+  - It uses `sqlite3 .backup`, SQLite's online backup, which is consistent while hub-helper writes; a file copy of a WAL database
+    isn't.
+  - It switches the copy to a single self-contained file, checks it with `PRAGMA integrity_check`, and keeps the newest 14 in
+    `~/.agent-hub/backups/hub-<date>_<time>.db` (mode 600; the folder is mode 700).
+  - Dot's folder (its memory files) is archived next to each copy as `hub-<date>_<time>-dot.tgz`, also 14 kept.
+  - Commands: `npm run backup:install | backup:uninstall | backup:status | backup:run` (in `services/hub-helper`). The log is
+    `.local/logs/backup.log`.
+
+**Restoring the database:**
+
+1. Stop hub-helper: `launchctl bootout gui/$(id -u)/com.agent-hub.hub-helper`.
+2. Set the current files aside: `cd ~/.agent-hub && mkdir -p restore-aside && mv hub.db hub.db-wal hub.db-shm restore-aside/ 2>/dev/null`.
+3. Copy the backup you want: `cp backups/hub-YYYY-MM-DD_HHMMSS.db hub.db && chmod 600 hub.db`.
+4. Optionally check it: `sqlite3 hub.db 'PRAGMA integrity_check;'` should print `ok`.
+5. Start hub-helper again: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agent-hub.hub-helper.plist`. Then check that
+   `curl -s http://127.0.0.1:3100/api/health` answers.
+6. Dot's memory, if needed: `tar -xzf backups/hub-YYYY-MM-DD_HHMMSS-dot.tgz -C ~/.agent-hub`, after moving the current `dot`
+   folder aside.
+
+A backup is a whole-database snapshot. Approvals that were live at the time don't come back as live prompts: CloudCLI keeps those in
+memory. They show in the Inbox as they were.

@@ -3,6 +3,7 @@
  * keep working with no terminal open and it comes back after a crash.
  *
  *   npm run service:status | service:install | service:uninstall | service:print
+ *   npm run backup:install | backup:uninstall | backup:status | backup:run
  *
  * - It runs as you (a user agent in ~/Library/LaunchAgents, not a system daemon).
  * - It starts at login. launchd restarts it if it exits with an error, but not
@@ -19,6 +20,8 @@ import path from 'node:path';
 import { PACKAGE_DIR } from './config.js';
 
 export const LABEL = 'com.agent-hub.hub-helper';
+/** The nightly database backup (scripts/backup-db.sh), its own user agent. */
+export const BACKUP_LABEL = 'com.agent-hub.backup';
 
 const xml = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -47,6 +50,34 @@ ${args.map((arg) => `    <string>${xml(arg)}</string>`).join('\n')}
     <key>SuccessfulExit</key><false/>
   </dict>
   <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>${xml(input.logFile)}</string>
+  <key>StandardErrorPath</key><string>${xml(input.logFile)}</string>
+</dict>
+</plist>
+`;
+}
+
+/** The backup job: 03:30 every night. launchd runs a missed time when the Mac wakes. */
+export function backupPlist(input: { script: string; logFile: string; dataDir: string }): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${BACKUP_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>${xml(input.script)}</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HUB_DATA_DIR</key><string>${xml(input.dataDir)}</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>3</integer>
+    <key>Minute</key><integer>30</integer>
+  </dict>
   <key>StandardOutPath</key><string>${xml(input.logFile)}</string>
   <key>StandardErrorPath</key><string>${xml(input.logFile)}</string>
 </dict>
@@ -91,9 +122,21 @@ function portInUse(port: number): Promise<boolean> {
   });
 }
 
-function status(): string {
-  const { domain, plistPath } = defaults();
-  const printed = launchctl(['print', `${domain}/${LABEL}`]);
+function backupPaths() {
+  const repo = path.resolve(PACKAGE_DIR, '..', '..');
+  const { domain } = defaults();
+  return {
+    domain,
+    plistPath: path.join(os.homedir(), 'Library', 'LaunchAgents', `${BACKUP_LABEL}.plist`),
+    script: path.join(PACKAGE_DIR, 'scripts', 'backup-db.sh'),
+    logFile: path.join(repo, '.local', 'logs', 'backup.log'),
+    dataDir: process.env.HUB_DATA_DIR ?? path.join(os.homedir(), '.agent-hub'),
+  };
+}
+
+function status(label = LABEL, plistPath = defaults().plistPath): string {
+  const { domain } = defaults();
+  const printed = launchctl(['print', `${domain}/${label}`]);
   if (!printed.ok) {
     return fs.existsSync(plistPath) ? `installed (${plistPath}) but not loaded` : 'not installed';
   }
@@ -142,8 +185,40 @@ async function run(): Promise<void> {
       console.log(`uninstalled; ${status()}`);
       return;
     }
+    case 'backup-install': {
+      const backup = backupPaths();
+      launchctl(['bootout', `${backup.domain}/${BACKUP_LABEL}`]);
+      fs.mkdirSync(path.dirname(backup.plistPath), { recursive: true });
+      fs.mkdirSync(path.dirname(backup.logFile), { recursive: true });
+      fs.writeFileSync(backup.plistPath, backupPlist(backup), { mode: 0o644 });
+      const booted = launchctl(['bootstrap', backup.domain, backup.plistPath]);
+      if (!booted.ok) {
+        throw new Error(`launchctl bootstrap failed: ${booted.output.trim()}`);
+      }
+      console.log(`installed ${backup.plistPath} (nightly at 03:30)\n${status(BACKUP_LABEL, backup.plistPath)}\nlog: ${backup.logFile}`);
+      return;
+    }
+    case 'backup-uninstall': {
+      const backup = backupPaths();
+      launchctl(['bootout', `${backup.domain}/${BACKUP_LABEL}`]);
+      if (fs.existsSync(backup.plistPath)) {
+        fs.rmSync(backup.plistPath);
+      }
+      console.log(`uninstalled; ${status(BACKUP_LABEL, backup.plistPath)}`);
+      return;
+    }
+    case 'backup-status': {
+      const backup = backupPaths();
+      console.log(status(BACKUP_LABEL, backup.plistPath));
+      return;
+    }
+    case 'backup-run': {
+      const backup = backupPaths();
+      process.stdout.write(execFileSync('/bin/sh', [backup.script], { encoding: 'utf8', env: { ...process.env, HUB_DATA_DIR: backup.dataDir } }));
+      return;
+    }
     default:
-      console.error('usage: service status|install|uninstall|print');
+      console.error('usage: service status|install|uninstall|print|backup-install|backup-uninstall|backup-status|backup-run');
       process.exitCode = 2;
   }
 }

@@ -20,7 +20,11 @@
     "service:status": "node --import tsx src/service.ts status",
     "service:install": "node --import tsx src/service.ts install",
     "service:uninstall": "node --import tsx src/service.ts uninstall",
-    "service:print": "node --import tsx src/service.ts print"
+    "service:print": "node --import tsx src/service.ts print",
+    "backup:install": "node --import tsx src/service.ts backup-install",
+    "backup:uninstall": "node --import tsx src/service.ts backup-uninstall",
+    "backup:status": "node --import tsx src/service.ts backup-status",
+    "backup:run": "node --import tsx src/service.ts backup-run"
   },
   "dependencies": {
     "@fastify/static": "^11.0.0",
