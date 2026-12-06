@@ -195,7 +195,7 @@ function DotWork({ view, now, onChanged, onClose }: { view: DotView; now: number
               <input id="rem-when" type="datetime-local" className="input input-wide" value={when} onChange={(event) => setWhen(event.target.value)} />
               <label htmlFor="rem-repeat" className="visually-hidden">Repeat</label>
               <select id="rem-repeat" className="input" value={repeat} onChange={(event) => setRepeat(event.target.value as Repeat | '')}>
-                <option value="">once</option><option value="daily">daily</option><option value="weekdays">weekdays</option><option value="weekly">weekly</option>
+                <option value="">once</option><option value="daily">daily</option><option value="weekdays">weekdays</option><option value="weekly">weekly</option><option value="monthly">monthly</option>
               </select>
             </div>
             <div className="buttons">

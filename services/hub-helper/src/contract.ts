@@ -352,7 +352,7 @@ export type BoardResponse = { board: BoardDetail; cards: CardView[] };
 
 // ── Dot (M5) ────────────────────────────────────────────────────────────────
 
-export type Repeat = 'daily' | 'weekdays' | 'weekly';
+export type Repeat = 'daily' | 'weekdays' | 'weekly' | 'monthly';
 
 export type ReminderView = { id: string; text: string; dueAt: string; repeat: Repeat | null; createdBy: 'user' | 'dot' | 'orchestrator'; deferredByQuietHours: boolean };
 

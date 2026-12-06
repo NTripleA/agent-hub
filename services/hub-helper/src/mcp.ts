@@ -18,7 +18,7 @@ import { z } from 'zod';
 import { NotApprovableError } from './approvals/approvable.js';
 import type { ApprovalService } from './approvals/service.js';
 import { STAGE_ROLES, type BoardService } from './boards.js';
-import type { CardView } from './contract.js';
+import type { CardView, Repeat } from './contract.js';
 import type { DotService } from './dot.js';
 import { iso, newId, type Clock, type Db } from './db.js';
 import type { HubEvents } from './events.js';
@@ -128,7 +128,7 @@ const TOOLS = {
       hub_ref: hubRef,
       text: z.string().min(1).max(300),
       at: z.string().min(10).max(40).describe('ISO 8601 with offset, like 2026-12-05T12:15:00-05:00.'),
-      repeat: z.enum(['daily', 'weekdays', 'weekly']).optional(),
+      repeat: z.enum(['daily', 'weekdays', 'weekly', 'monthly']).optional().describe('monthly: the same day each month (the 29th to 31st fall back to the month\'s last day).'),
     }),
   },
   list_reminders: {
@@ -297,7 +297,7 @@ export class McpEndpoint {
         case 'list_inbox':
           return text(dot.inboxSummary());
         case 'schedule_reminder': {
-          const reminder = dot.addReminder({ text: input.text as string, at: input.at as string, repeat: (input.repeat as 'daily' | 'weekdays' | 'weekly' | undefined) ?? null }, 'dot');
+          const reminder = dot.addReminder({ text: input.text as string, at: input.at as string, repeat: (input.repeat as Repeat | undefined) ?? null }, 'dot');
           return text(`Scheduled ${reminder.id}: "${reminder.text}" at ${new Date(reminder.dueAt).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
             + `${reminder.repeat ? `, ${reminder.repeat}` : ''}.`);
         }

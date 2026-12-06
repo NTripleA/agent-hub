@@ -328,3 +328,23 @@ test('pre-allowed file tools become rules for the session\'s folder only (found 
   assert.deepEqual(scopedAllowlist(['Write'], '/tmp/[draft]*'), ['Edit(//tmp/\\[draft\\]\\*/**)'], 'wildcards in a folder name match literally');
   assert.deepEqual(scopedAllowlist(['Read', 'Write', 'TodoWrite'], null), ['TodoWrite'], 'no folder: no file tool');
 });
+
+test('reminders: monthly comes back the same day next month, at the same local time; a missing day becomes the last day', async () => {
+  const local = (y: number, m: number, d: number, hh = 10, mm = 0) => new Date(y, m, d, hh, mm).getTime();
+  const w = world(local(2027, 0, 31, 9));
+  w.dot.addReminder({ text: 'Merge CloudCLI upstream', at: iso(local(2027, 0, 31)), repeat: 'monthly' }, 'user');
+  w.dot.addReminder({ text: 'Mid-month', at: iso(local(2027, 1, 15, 11)), repeat: 'monthly' }, 'user');
+  const due = () => Object.fromEntries(w.dot.reminders().map((entry) => [entry.text, new Date(entry.dueAt)]));
+  assert.equal(due()['Mid-month']!.getMonth(), 1);
+
+  w.clock.now = local(2027, 0, 31, 10, 1);
+  await w.dot.fireReminders();
+  let next = due()['Merge CloudCLI upstream']!;
+  assert.deepEqual([next.getMonth(), next.getDate(), next.getHours()], [1, 28, 10], 'January 31 → February 28 (no 31st)');
+
+  w.clock.now = local(2027, 2, 15, 11, 1); // past both: the monthly one catches up to the next future date
+  await w.dot.fireReminders();
+  next = due()['Mid-month']!;
+  assert.deepEqual([next.getMonth(), next.getDate(), next.getHours()], [3, 15, 11], 'the 15th, same local time across the DST change');
+  assert.deepEqual([due()['Merge CloudCLI upstream']!.getMonth(), due()['Merge CloudCLI upstream']!.getDate()], [2, 28]);
+});

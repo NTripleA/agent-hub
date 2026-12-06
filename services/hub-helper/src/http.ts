@@ -674,7 +674,7 @@ function registerDotRoutes(app: FastifyInstance, deps: HttpDeps): void {
   app.get('/api/schedules', async () => dot().reminders());
 
   app.post('/api/schedules', async (request) => {
-    const body = z.object({ text: z.string().trim().min(1).max(300), at: z.iso.datetime({ offset: true }), repeat: z.enum(['daily', 'weekdays', 'weekly']).nullable().default(null) })
+    const body = z.object({ text: z.string().trim().min(1).max(300), at: z.iso.datetime({ offset: true }), repeat: z.enum(['daily', 'weekdays', 'weekly', 'monthly']).nullable().default(null) })
       .parse(request.body);
     return dot().addReminder(body, 'user');
   });

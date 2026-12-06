@@ -1402,3 +1402,67 @@ the hub's.
 **Known limit:** any program running as you on this Mac is trusted as "the desktop", including a command you let an agent run. It
 could use the hub's API, approvals included, with `X-Hub: 1`. Codex's sandbox has no network. Claude's shell commands always ask
 first, unless you allowed them yourself.
+
+### M0 upstream (2026-12-06)
+
+- `fix/codex-stop-process-group` was rebased onto upstream `main` (747a8e2f). It applied cleanly, and the branch is now on your public
+  fork.
+- **PR:** https://github.com/siteboon/claudecodeui/pull/1941.
+- **Checks:** the fix's 8 tests pass, and typecheck and lint have nothing new.
+  - The full server suite has 6 failures, all of which also fail on `main`. 4 only happen when the checkout is under `/tmp`; the other 2
+    are the known macOS `/var` vs `/private/var` paths in `codex-cli.test.ts`.
+- **Live:** a Codex `python3 … sleep` was gone 321 ms after Stop, and CloudCLI stayed up.
+- **Not covered:** side questions, which run on the app-server.
+- **Windows:** unchanged.
+- **If it's merged upstream,** the next monthly merge brings it in, and `hub` no longer carries its own copy.
+
+### Upstream merge: first run (2026-12-06)
+
+- **What came in:** 8 upstream commits (747a8e2f), merged into a throwaway branch `throwaway/upstream-merge-2026-12-06`, in a
+  separate worktree.
+- **Conflicts:** none; upstream touched no file that `hub` changes.
+- **Upstream's server changes:** only the terminal (shell) WebSocket, which hub-helper doesn't use. Everything else was CloudCLI's own
+  UI (chat composer, sidebar, i18n).
+- **Results on the merge:**
+  - CloudCLI server tests: 1121 pass; the only failures are the 2 known `codex-cli` ones.
+  - Typecheck, the 1335 client tests and the production build all pass.
+  - Lint: 168 warnings, 0 errors. The 5 new warnings are in upstream's own files.
+  - hub-helper: 121/121 tests pass.
+  - hub-ui: typecheck and build pass, and the browser tests passed 33/33 three times.
+- **Hub's use of CloudCLI's API:** nothing broke.
+- **Not done:** `hub` hasn't taken the merge. Doing so needs a CloudCLI restart from the new build, which you do.
+
+### Monthly: merge CloudCLI upstream
+
+A Dot reminder, "Merge CloudCLI upstream", comes up on the 6th of each month at 10:00 (`monthly` was added to reminders for this). Then:
+
+1. **Fetch.** `git fetch upstream`, then `git log --oneline hub..upstream/main` to see what's new. Note anything under `server/` that touches
+   what hub-helper uses:
+   - the chat socket (`chat.send`, `chat.subscribe`, `chat.abort`, `chat.permission-response`, `chats.changed`);
+   - `/api/providers/sessions/running`, and the session and project routes;
+   - the read-only `sessions` table (`provider_session_id`, `jsonl_path`);
+   - `app_config.jwt_secret` and `users`;
+   - `toolsSettings.allowedTools`;
+   - `CLAUDE_TOOL_APPROVAL_TIMEOUT_MS`;
+   - `HOST` (CloudCLI's default is `0.0.0.0`; keep `HOST=127.0.0.1` in `.env`).
+2. **Merge on a throwaway branch,** never on `hub` first: `git worktree add -b throwaway/upstream-merge-YYYY-MM-DD ~/agent-hub-test/merge-check
+   hub`, then `git merge upstream/main` there. Keep the worktree outside `/tmp`; some upstream tests treat `/tmp` as an allowed root and fail
+   there.
+3. **Conflicts:** list them. Only the M0 files should ever conflict (until #1941 is merged). Take upstream's side for anything that isn't
+   ours.
+4. **Install:** `npm ci` in the root, in `services/hub-helper` and in `apps/hub-ui`, using `agent-hub-dev/.local/node/bin` first on PATH.
+5. **Run everything:**
+   - CloudCLI: `npm test`, `npm run typecheck`, `npm run test:client`, `npm run build` and `npm run lint` (compare the warning count
+     with `hub`'s).
+   - hub-helper: `npx tsc --noEmit -p .` and `npm test`.
+   - hub-ui: `npx tsc --noEmit -p .`, `npm run build`, then `npx playwright test` **3 times**.
+   - Known failures: the 2 macOS path tests in `codex-cli.test.ts` (until upstream fixes them). Anything else is new.
+6. **If all is green:** merge the throwaway branch into `hub` (a fast-forward), rebuild with `npm run build`, and **restart CloudCLI
+   yourself** (section 11). Restart hub-helper with `launchctl kickstart -k gui/$(id -u)/com.agent-hub.hub-helper`.
+7. **After the restart, check it live:**
+   - start a Claude chat from the phone and approve one tool;
+   - stop a Codex run;
+   - open Usage;
+   - check Settings → This Mac.
+8. **Clean up:** `git worktree remove --force ~/agent-hub-test/merge-check`, then delete the throwaway branch.
+9. **Back up:** push `hub` to the private backup. Push to the public fork only after a personal-details scan, and with your OK.

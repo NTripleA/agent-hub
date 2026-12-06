@@ -335,6 +335,14 @@ export class DotService {
 
   private nextOccurrence(dueAt: number, repeat: Repeat): number {
     const next = new Date(dueAt);
+    if (repeat === 'monthly') {
+      // Same day next month, at the same local time; a day the month doesn't have becomes its last day.
+      const day = next.getDate();
+      next.setDate(1);
+      next.setMonth(next.getMonth() + 1);
+      next.setDate(Math.min(day, new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate()));
+      return next.getTime() <= this.clock() ? this.nextOccurrence(next.getTime(), repeat) : next.getTime();
+    }
     do {
       next.setDate(next.getDate() + (repeat === 'weekly' ? 7 : 1));
     } while (repeat === 'weekdays' && (next.getDay() === 0 || next.getDay() === 6));
