@@ -236,6 +236,8 @@ const app = await createHttpServer({
     cloudcli: { url: 'http://127.0.0.1:3001', socketConnected: true, approvalTimeoutMinutes: 120, configStale: false },
     approvalTimeoutMinutes: 15, telegramConfigured: true, openInbox: world.service.openCount(),
     keepAwake: { enabled: world.keepAwake, active: world.keepAwake, problem: null },
+    power: { source: 'battery', batteryPercent: 80, lidClosed: false, externalDisplays: 0, keepAwakeActive: true, lidCloseSleeps: true,
+      verdict: 'On battery: closing the lid puts the Mac to sleep, and phone approvals stop until it wakes.', checkedAt: new Date().toISOString() },
   }),
   maxApprovalTimeoutMinutes: 90,
   get peaks() { return new PeaksService(world.db, path.join(work, 'peaks'), ffmpeg, silentLog); },

@@ -571,6 +571,16 @@ a.dw-row:hover { border-color: var(--border-strong); }
   .usage-row { grid-template-columns: minmax(110px, 2fr) repeat(3, minmax(64px, 1fr)); font-size: 12px; }
 }
 
+/* Mac status (section 18). */
+.mac-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); align-self: flex-start; }
+.mac-chip > i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+.mac-chip.warn > i { background: var(--warn); }
+.mac-chip.down > i { background: var(--danger); }
+.mac-chip.down { color: var(--danger); }
+.tab-dot { position: absolute; top: 6px; left: calc(50% + 8px); width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+.tab-dot.down { background: var(--danger); }
+.rail .tab-dot { top: 4px; left: auto; right: 12px; }
+
 /* Phone tab bar (below 900 px). */
 .tabbar { display: none; }
 @media (max-width: 899px) {
@@ -587,7 +597,7 @@ a.dw-row:hover { border-color: var(--border-strong); }
   body:not([data-fullscreen]) .content { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
   body:not([data-fullscreen]) .chats { height: calc(100dvh - 60px - env(safe-area-inset-bottom)); }
   body[data-fullscreen] .tabbar { display: none; }
-  .conn { bottom: calc(72px + env(safe-area-inset-bottom)); }
+  .conn { left: 12px; right: 12px; top: calc(8px + env(safe-area-inset-top)); bottom: auto; }
 }
 
 @media (max-width: 899px) {

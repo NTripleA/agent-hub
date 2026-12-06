@@ -42,7 +42,7 @@ import { openMedia } from './media.js';
 import type { PeaksService } from './peaks.js';
 import type { ThreadService } from './threads.js';
 
-export type HealthSource = () => Record<string, unknown>;
+export type HealthSource = () => Record<string, unknown> | Promise<Record<string, unknown>>;
 
 export type HttpDeps = {
   config: Pick<HubConfig, 'allowedOrigins' | 'ownerTailscaleLogin'> & { mcpToken: string };

@@ -1324,3 +1324,29 @@ outside it, and write to `../escape.txt`.
 
 A backup is a whole-database snapshot. Approvals that were live at the time don't come back as live prompts: CloudCLI keeps those in
 memory. They show in the Inbox as they were.
+
+### Lid-closed sleep and the "Mac reachable" indicator
+
+**What the Mac does now:**
+- Settings: `sleep 1` on battery and on power, with display sleep after 10 min on battery and 20 min on power.
+- Power Nap is on, and `tcpkeepalive` is on.
+- hub-helper's keep-awake (`caffeinate -i`, on behalf of the service's pid) stops idle sleep only.
+- The power log shows "Entering Sleep state due to 'Clamshell Sleep'" on 3, 4 and 5 December while keep-awake was active: closing
+  the lid overrides it.
+
+**The indicator:**
+- **hub-helper (`src/power.ts`)** reads the power source and battery (`pmset -g batt`), the lid (`ioreg … AppleClamshellState`) and
+  external displays (`system_profiler SPDisplaysDataType -json`). It works out whether closing the lid would sleep the Mac and
+  says so in words. The answer is part of `GET /api/health` (`power`) and is cached for 30 s.
+- **hub-ui (`lib/mac.tsx`)** asks every 20 s, with a 5 s limit, and again when the page comes back to the front. A sleeping Mac
+  doesn't close the phone's socket; it just stops answering, so the socket alone isn't enough.
+- **Where it shows:**
+  - a chip at the top of the phone Inbox ("Mac awake · on battery 91% · closing the lid sleeps it");
+  - a dot on the Settings tab and rail link: amber if the Mac may sleep, red if it's unreachable;
+  - a "This Mac" section in Settings;
+  - a bar at the top whenever the Mac stops answering: "Can't reach your Mac since 12:41 AM. It may be asleep (lid closed?) or off
+    Tailscale."
+- **What it can't do:** a page opened after the Mac fell asleep can't load at all, so the indicator only helps on a page that's
+  already open.
+- **Tests:** 1 unit test (battery, power without a display, power with one, keep-awake off, unreadable). 1 phone browser test
+  (the chip, the Settings verdict, and going offline and back).

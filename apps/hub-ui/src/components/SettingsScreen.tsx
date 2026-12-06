@@ -10,6 +10,7 @@ import Link from 'next/link';
 
 import type { AccountsResponse, BoardSummary, CatalogResponse, DotSettings, HealthResponse, SettingsResponse } from '@contract';
 import { api, errorMessage } from '@/lib/api';
+import { macSummary, macTone, useMacStatus } from '@/lib/mac';
 import { useHubRefresh } from '@/lib/events';
 
 export function SettingsScreen() {
@@ -25,6 +26,7 @@ export function SettingsScreen() {
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [dotDraft, setDotDraft] = useState<DotSettings | null>(null);
+  const mac = useMacStatus();
 
   const [version, setVersion] = useState(0);
 
@@ -88,6 +90,25 @@ export function SettingsScreen() {
       {loadError ? <p className="form-error" role="alert">{loadError}</p> : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       {notice ? <p className="status-line done" role="status">{notice}</p> : null}
+
+      <section className="section" aria-labelledby="this-mac">
+        <h2 id="this-mac">This Mac</h2>
+        <p className={`status-line ${macTone(mac) === 'ok' ? 'done' : macTone(mac) === 'warn' ? 'live' : 'error'}`} data-testid="mac-verdict">
+          {mac.power?.verdict ?? macSummary(mac)}
+        </p>
+        {mac.power ? (
+          <dl className="kv">
+            <dt>Power</dt><dd>{mac.power.source === 'ac' ? 'Power adapter' : mac.power.source === 'battery' ? `Battery${mac.power.batteryPercent !== null ? `, ${mac.power.batteryPercent}%` : ''}` : 'Unknown'}</dd>
+            <dt>External displays</dt><dd>{mac.power.externalDisplays ?? 'unknown'}</dd>
+            <dt>Keep-awake</dt><dd>{mac.power.keepAwakeActive ? 'On' : 'Off'}</dd>
+            <dt>Last answered</dt><dd>{mac.lastSeen ? new Date(mac.lastSeen).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '—'}</dd>
+          </dl>
+        ) : null}
+        <span className="hint">
+          A sleeping Mac can’t take approvals or send pings. Keep-awake stops idle sleep, but closing the lid still sleeps it unless it’s on power with an
+          external display.
+        </span>
+      </section>
 
       <section className="section" aria-labelledby="approvals">
         <h2 id="approvals">Approvals</h2>

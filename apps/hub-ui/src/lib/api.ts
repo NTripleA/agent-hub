@@ -70,7 +70,7 @@ export const api = {
     dot?: Partial<DotSettings>;
   }) => request<SettingsResponse>('PATCH', '/api/settings', patch),
   testTelegram: () => request<{ sent: boolean; error: string | null }>('POST', '/api/settings/telegram/test'),
-  health: () => request<HealthResponse>('GET', '/api/health'),
+  health: (signal?: AbortSignal) => request<HealthResponse>('GET', '/api/health', undefined, signal),
 
   // ── Chats ──
   chats: (query: string, signal?: AbortSignal) => request<ChatListResponse>('GET', `/api/chats?q=${encodeURIComponent(query)}`, undefined, signal),

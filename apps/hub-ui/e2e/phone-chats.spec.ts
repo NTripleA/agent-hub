@@ -93,3 +93,20 @@ test('phone: Dot is the first tab; its work panel opens full screen', async ({ p
   await page.getByRole('button', { name: 'Back to Dot' }).tap();
   await expect(page.locator('nav.tabbar')).toBeVisible();
 });
+
+test('phone: the Mac status is on the Inbox, and losing the Mac says since when', async ({ page, context }) => {
+  test.setTimeout(90_000);
+  await page.goto('/inbox/');
+  const chip = page.getByTestId('mac-chip');
+  await expect(chip).toContainText('Mac awake · on battery 80% · closing the lid sleeps it');
+  await expect(page.locator('nav.tabbar').getByLabel('Mac may sleep')).toBeVisible();
+  await page.locator('nav.tabbar').getByRole('link', { name: /Settings/ }).tap();
+  await expect(page.getByTestId('mac-verdict')).toContainText('On battery: closing the lid puts the Mac to sleep');
+
+  // The Mac goes away (asleep, or off Tailscale): the page says so.
+  await context.setOffline(true);
+  await expect(page.getByTestId('mac-unreachable')).toContainText(/Can’t reach your Mac since \d{1,2}:\d{2}/, { timeout: 30_000 });
+  await expect(page.locator('nav.tabbar').getByLabel('Mac unreachable')).toBeVisible();
+  await context.setOffline(false);
+  await expect(page.getByTestId('mac-unreachable')).toBeHidden({ timeout: 30_000 });
+});

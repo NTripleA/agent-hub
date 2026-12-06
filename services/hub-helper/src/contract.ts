@@ -109,6 +109,19 @@ export type SettingsResponse = {
   dot: DotSettings;
 };
 
+export type PowerState = {
+  source: 'ac' | 'battery' | 'unknown';
+  batteryPercent: number | null;
+  lidClosed: boolean | null;
+  externalDisplays: number | null;
+  keepAwakeActive: boolean;
+  /** Would closing the lid put the Mac to sleep now? null when it can't tell. */
+  lidCloseSleeps: boolean | null;
+  /** In plain words, what that means for phone approvals. */
+  verdict: string;
+  checkedAt: string;
+};
+
 export type HealthResponse = {
   ok: boolean;
   cloudcli: { url: string; socketConnected: boolean; approvalTimeoutMinutes: number; configStale: boolean };
@@ -116,6 +129,7 @@ export type HealthResponse = {
   telegramConfigured: boolean;
   openInbox: number;
   keepAwake: KeepAwakeState;
+  power?: PowerState;
 };
 
 // ── Chats (M3) ──────────────────────────────────────────────────────────────

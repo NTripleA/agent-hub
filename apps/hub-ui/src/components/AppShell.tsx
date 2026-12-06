@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { useEffect, type ReactNode } from 'react';
 
 import { useHubEvents } from '@/lib/events';
+import { macSummary, macTone, MacStatusProvider, useMacStatus } from '@/lib/mac';
 import { Icon } from './Icons';
 
 /**
@@ -30,8 +31,14 @@ const TABS = [
 ] as const;
 
 export function AppShell({ children }: { children: ReactNode }) {
+  return <MacStatusProvider><Shell>{children}</Shell></MacStatusProvider>;
+}
+
+function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const { openCount, connected } = useHubEvents();
+  const { openCount } = useHubEvents();
+  const mac = useMacStatus();
+  const tone = macTone(mac);
   const current = (href: string) => (pathname === href || pathname === href.slice(0, -1) ? 'page' : undefined);
 
   useEffect(() => {
@@ -50,7 +57,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             {href === '/inbox/' && openCount ? <span className="badge" aria-label={`${openCount} waiting`}>{openCount}</span> : null}
           </Link>
         ))}
-        <Link href="/settings/" className="rail-bottom" aria-current={current('/settings/')}><Icon.Settings />Settings</Link>
+        <Link href="/settings/" className="rail-bottom" aria-current={current('/settings/')}>
+          <Icon.Settings />Settings
+          {tone !== 'ok' ? <span className={`tab-dot ${tone}`} aria-label={tone === 'down' ? 'Mac unreachable' : 'Mac may sleep'} /> : null}
+        </Link>
       </nav>
       <div className="content">{children}</div>
       <nav aria-label="Main" className="tabbar">
@@ -59,10 +69,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Glyph />
             {label}
             {href === '/inbox/' && openCount ? <span className="badge" aria-label={`${openCount} waiting`}>{openCount}</span> : null}
+            {href === '/settings/' && tone !== 'ok' ? <span className={`tab-dot ${tone}`} aria-label={tone === 'down' ? 'Mac unreachable' : 'Mac may sleep'} /> : null}
           </Link>
         ))}
       </nav>
-      {!connected ? <div className="conn" role="status">Reconnecting to hub-helper…</div> : null}
+      {!mac.reachable ? <div className="conn" role="alert" data-testid="mac-unreachable">{macSummary(mac)} Reconnecting…</div> : null}
     </div>
   );
 }

@@ -15,6 +15,7 @@ import { api, errorMessage, type ListStatus } from '@/lib/api';
 import { useHubRefresh } from '@/lib/events';
 import { age, countdown, shortWhen } from '@/lib/time';
 import { useNow, usePhoneLayout } from '@/lib/use-media';
+import { MacChip } from '@/lib/mac';
 import { Icon } from '../Icons';
 import { ItemDetail } from './ItemDetail';
 
@@ -160,6 +161,7 @@ export function InboxScreen() {
           <h1>{status === 'active' ? 'Needs you' : 'Resolved'}</h1>
           {status === 'active' && openCount ? <span className="badge" aria-label={`${openCount} waiting`}>{openCount}</span> : null}
         </header>
+        <MacChip />
         {listError ? <p className="form-error" role="alert">{listError}</p> : null}
         {shown ? (
           <article className="card" aria-label={shown.item.title}>

@@ -26,6 +26,7 @@ import { cloudCliConfigStale, maxApprovalTimeoutMinutes, selfTest } from './star
 import { McpEndpoint } from './mcp.js';
 import { OrchestratorService } from './orchestrator.js';
 import { TelegramNotifier } from './telegram.js';
+import { PowerService } from './power.js';
 import { ThreadService } from './threads.js';
 import { cloudcliTranscripts, UsageService } from './usage.js';
 
@@ -108,6 +109,7 @@ async function main(): Promise<void> {
   }
   const peaks = new PeaksService(db, path.join(config.dataDir, 'peaks'), ffmpeg, log);
   const keepAwake = new KeepAwake(log);
+  const power = new PowerService(() => keepAwake.state().active);
   keepAwake.set(getSetting(db, KEEP_AWAKE_KEY, keepAwakeDefault()));
   const telegram = {
     configured: notifier.configured,
@@ -134,8 +136,9 @@ async function main(): Promise<void> {
         })),
       };
     },
-    health: () => ({
+    health: async () => ({
       ok: true,
+      power: await power.state(),
       cloudcli: {
         url: config.cloudcliUrl,
         socketConnected: socket.connected,
