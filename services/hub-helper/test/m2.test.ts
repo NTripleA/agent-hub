@@ -298,6 +298,22 @@ test('the launchd plist is valid, escapes paths, restarts only on failure and ma
   assert.equal(parsed.StandardErrorPath, '/tmp/log <1>.log');
 });
 
+test('the CloudCLI plist runs the built server from the repo with a clean, explicit environment', { skip: process.platform !== 'darwin' && 'macOS only' }, async () => {
+  const { cloudcliPlist, CLOUDCLI_LABEL } = await import('../src/service.js');
+  const dir = tempDir('hub-cloud-plist-');
+  const file = path.join(dir, 'c.plist');
+  fs.writeFileSync(file, cloudcliPlist({ node: '/opt/node 22/bin/node', repo: '/Users/me/A & B/repo', logFile: '/tmp/cloud <1>.log', path: '/usr/bin:/bin', home: '/Users/me', user: 'me' }));
+  execFileSync('/usr/bin/plutil', ['-lint', file]);
+  const parsed = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file], { encoding: 'utf8' })) as Record<string, unknown>;
+  assert.equal(parsed.Label, CLOUDCLI_LABEL);
+  assert.deepEqual(parsed.ProgramArguments, ['/opt/node 22/bin/node', '/Users/me/A & B/repo/dist-server/server/index.js']);
+  assert.equal(parsed.WorkingDirectory, '/Users/me/A & B/repo', 'the repo root, so CloudCLI reads its .env');
+  assert.deepEqual(parsed.KeepAlive, { SuccessfulExit: false });
+  assert.equal(parsed.RunAtLoad, true);
+  assert.deepEqual(parsed.EnvironmentVariables, { HOME: '/Users/me', USER: 'me', LANG: 'en_US.UTF-8', PATH: '/usr/bin:/bin' });
+  assert.equal(parsed.StandardOutPath, '/tmp/cloud <1>.log');
+});
+
 test('hub sends pre-allow only the hub\'s own reporting tools for Claude, nothing for Codex, and always re-assert the mode', async () => {
   const { hubSendOptions } = await import('../src/session-options.js');
   const claude = hubSendOptions('claude', 'default') as { toolsSettings: { allowedTools: string[]; skipPermissions: boolean } };

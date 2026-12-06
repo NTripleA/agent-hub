@@ -24,7 +24,12 @@
     "backup:install": "node --import tsx src/service.ts backup-install",
     "backup:uninstall": "node --import tsx src/service.ts backup-uninstall",
     "backup:status": "node --import tsx src/service.ts backup-status",
-    "backup:run": "node --import tsx src/service.ts backup-run"
+    "backup:run": "node --import tsx src/service.ts backup-run",
+    "cloudcli:install": "node --import tsx src/service.ts cloudcli-install",
+    "cloudcli:uninstall": "node --import tsx src/service.ts cloudcli-uninstall",
+    "cloudcli:status": "node --import tsx src/service.ts cloudcli-status",
+    "cloudcli:restart": "node --import tsx src/service.ts cloudcli-restart",
+    "cloudcli:print": "node --import tsx src/service.ts cloudcli-print"
   },
   "dependencies": {
     "@fastify/static": "^11.0.0",

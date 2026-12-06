@@ -14,6 +14,9 @@ export const metadata: Metadata = {
   title: 'Agent Hub',
   robots: { index: false, follow: false },
   referrer: 'no-referrer',
+  applicationName: 'Agent Hub',
+  // Opened from the Dock or the home screen, it runs in its own window (see manifest.ts).
+  appleWebApp: { capable: true, title: 'Agent Hub', statusBarStyle: 'black' },
 };
 
 export const viewport: Viewport = {

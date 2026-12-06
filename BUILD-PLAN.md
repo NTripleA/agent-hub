@@ -745,14 +745,16 @@ Each milestone ends with: tests green, a short demo script you can run, and a co
 - CloudCLI runs from `agent-hub-dev` (branch `hub`) on Node v22.23.5. It's the official build, checksum-verified, at `.local/node`
   (gitignored, not on the global PATH).
 - `.env` is a copy of the main checkout's. `DATABASE_PATH` is absolute, so it's the same database.
-- Started detached in its own session, logging to `.local/logs/cloudcli.log`.
-- Stop: `kill -TERM $(lsof -tiTCP:3001 -sTCP:LISTEN)`. This is a clean shutdown and removes `~/.cloudcli/local-server.json`.
-- Start:
-
-  ```
-  cd agent-hub-dev
-  nohup env PATH="$PWD/.local/node/bin:$PATH" .local/node/bin/node dist-server/server/index.js >> .local/logs/cloudcli.log 2>&1 < /dev/null &
-  ```
+- Runs as a launchd user agent, `com.agent-hub.cloudcli` (added 2026-12-06), like hub-helper: it starts at login, launchd
+  restarts it if it crashes (not after a clean stop), and it logs to `.local/logs/cloudcli.log`. It gets a clean environment:
+  `HOME`, `USER`, `LANG` and a `PATH` with `.local/node/bin`, `~/.local/bin` (claude) and Homebrew (codex, git, gh); the rest
+  comes from `.env`. From `services/hub-helper`:
+  - `npm run cloudcli:restart`: after rebuilding CloudCLI (SIGTERM, a clean shutdown, then a fresh start);
+  - `npm run cloudcli:status`, `cloudcli:print` (the plist), `cloudcli:install`, `cloudcli:uninstall` (also stops it).
+  - `cloudcli:install` refuses while something else listens on `SERVER_PORT`, so stop a hand-started copy first:
+    `kill -TERM $(lsof -tiTCP:3001 -sTCP:LISTEN)`.
+- **App icon.** hub-ui has a web app manifest and icons (`apps/hub-ui/scripts/make-icons.mjs` redraws them). Safari's
+  File → Add to Dock on the Mac, or Share → Add to Home Screen on the phone, opens the hub in its own window.
 
 ## 12. M1 findings (2026-12-02)
 
@@ -1457,8 +1459,8 @@ A Dot reminder, "Merge CloudCLI upstream", comes up on the 6th of each month at 
    - hub-helper: `npx tsc --noEmit -p .` and `npm test`.
    - hub-ui: `npx tsc --noEmit -p .`, `npm run build`, then `npx playwright test` **3 times**.
    - Known failures: the 2 macOS path tests in `codex-cli.test.ts` (until upstream fixes them). Anything else is new.
-6. **If all is green:** merge the throwaway branch into `hub` (a fast-forward), rebuild with `npm run build`, and **restart CloudCLI
-   yourself** (section 11). Restart hub-helper with `launchctl kickstart -k gui/$(id -u)/com.agent-hub.hub-helper`.
+6. **If all is green:** merge the throwaway branch into `hub` (a fast-forward), rebuild with `npm run build`, and restart CloudCLI
+   with `npm run cloudcli:restart` in `services/hub-helper` (section 11). Restart hub-helper with `launchctl kickstart -k gui/$(id -u)/com.agent-hub.hub-helper`.
 7. **After the restart, check it live:**
    - start a Claude chat from the phone and approve one tool;
    - stop a Codex run;
