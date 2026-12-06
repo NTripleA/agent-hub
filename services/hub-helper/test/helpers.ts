@@ -37,6 +37,17 @@ export class FakeChannel extends EventEmitter implements SessionChannel {
     this.messages.push({ sessionId, content, options });
   }
 
+  /** Messages steered into a running turn; sessions in `noSteer` answer `unavailable`. */
+  steered: Array<{ sessionId: string; content: string; options: Record<string, unknown> }> = [];
+  noSteer = new Set<string>();
+  async steerMessage(sessionId: string, content: string, options: Record<string, unknown>): Promise<'accepted' | 'unavailable'> {
+    if (this.noSteer.has(sessionId)) {
+      return 'unavailable';
+    }
+    this.steered.push({ sessionId, content, options });
+    return 'accepted';
+  }
+
   subscribed: string[] = [];
   subscribe(ids: string[] = []): void {
     this.subscribed.push(...ids);
@@ -102,7 +113,7 @@ export type Harness = {
   emit: (event: CloudCliEvent) => Promise<void>;
 };
 
-export function harness(opts: { timeoutMinutes?: number; runResult?: ApprovableResult; db?: Db; clock?: FakeClock; folder?: string } = {}): Harness {
+export function harness(opts: { timeoutMinutes?: number; runResult?: ApprovableResult; db?: Db; clock?: FakeClock; folder?: string; lastActiveAt?: () => number } = {}): Harness {
   const db = opts.db ?? memoryDb();
   const channel = new FakeChannel();
   const notifier = new RecordingNotifier();
@@ -123,6 +134,7 @@ export function harness(opts: { timeoutMinutes?: number; runResult?: ApprovableR
       return opts.runResult ?? { exitCode: 0, signal: null, stdout: 'pushed', stderr: '', timedOut: false, durationMs: 5 };
     },
     folderFor: () => opts.folder ?? process.cwd(),
+    ...(opts.lastActiveAt ? { lastActiveAt: opts.lastActiveAt } : {}),
   });
   return { db, channel, notifier, clock, events, service, actions, running, emit: (event) => service.onEvent(event) };
 }

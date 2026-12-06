@@ -56,25 +56,53 @@ export function Composer(props: Props) {
   const area = useRef<HTMLTextAreaElement>(null);
 
   const modes = catalog?.agents.find((entry) => entry.agent === agent)?.permissionModes ?? [];
-  const canSend = !blocked && !running && !sending && uploading === 0 && (text.trim().length > 0 || attachments.length > 0);
+  // While the agent works you can still send: Claude takes it into its turn, Codex gets it when the run ends.
+  const hasContent = text.trim().length > 0 || attachments.length > 0;
+  const canSend = !blocked && !sending && uploading === 0 && hasContent;
+  const whileWorking = agent === 'claude' ? 'Claude reads it at its next step' : 'sent when Codex finishes';
 
-  const submit = async () => {
-    if (!canSend) {
+  // The latest text, files and send handler, for a send that waits on the one before it.
+  const latest = useRef({ text, attachments, onSend: props.onSend, blocked, uploading });
+  latest.current = { text, attachments, onSend: props.onSend, blocked, uploading };
+  const inFlight = useRef(false);
+  const again = useRef(false);
+
+  const submit = async (): Promise<void> => {
+    if (inFlight.current) {
+      // Enter while the previous message is still on its way: send this one right after it.
+      again.current = true;
       return;
     }
+    const { text: sentText, attachments: sentFiles, onSend, blocked: isBlocked, uploading: pending } = latest.current;
+    if (isBlocked || pending > 0 || !(sentText.trim().length > 0 || sentFiles.length > 0)) {
+      return;
+    }
+    inFlight.current = true;
     setSending(true);
     setError(null);
     try {
-      if (await props.onSend(text, attachments)) {
-        setText('');
-        setAttachments([]);
-        dropPreviews();
+      if (await onSend(sentText, sentFiles)) {
+        // Only what was sent: anything typed or attached while it was on its way stays.
+        const rest = (current: string) => (current === sentText ? '' : current.startsWith(sentText) ? current.slice(sentText.length).replace(/^\s+/, '') : current);
+        latest.current = { ...latest.current, text: rest(latest.current.text), attachments: latest.current.attachments.filter((file) => !sentFiles.includes(file)) };
+        setText(rest);
+        setAttachments((current) => current.filter((file) => !sentFiles.includes(file)));
+        for (const file of sentFiles) {
+          dropPreviews(file.path);
+        }
       }
     } catch (failure) {
+      again.current = false;
       setError(errorMessage(failure));
     } finally {
+      inFlight.current = false;
       setSending(false);
       area.current?.focus();
+      if (again.current) {
+        again.current = false;
+        // After React has applied the text typed meanwhile.
+        setTimeout(() => void submit(), 0);
+      }
     }
   };
 
@@ -245,7 +273,8 @@ export function Composer(props: Props) {
           </div>
         ) : null}
         <MarkdownInput id="thread-msg" ref={area} value={text} onChange={setText} onKeyDown={onKeyDown} onPaste={onPaste}
-          placeholder={blocked ?? (running ? `${AGENT_LABEL[agent]} is working…` : `Message ${AGENT_LABEL[agent]}`)} disabled={Boolean(blocked)} />
+          placeholder={blocked ?? (running ? `${AGENT_LABEL[agent]} is working… type to add a message (${whileWorking})` : `Message ${AGENT_LABEL[agent]}`)}
+          disabled={Boolean(blocked)} />
         <div className="composer-bar">
           <input ref={fileInput} type="file" multiple hidden onChange={(event) => void addFiles(event.target.files)} />
           <button type="button" className="tool-btn" aria-label="Attach file" title="Attach file" disabled={Boolean(blocked)} onClick={() => fileInput.current?.click()}>
@@ -283,11 +312,16 @@ export function Composer(props: Props) {
           <button type="button" className="mode-btn" title={modes.length > 1 ? 'Change mode (Tab)' : modes[0]?.description} disabled={modes.length < 2 || Boolean(blocked)} onClick={cycleMode}>
             {modeLabel(agent, selection.permissionMode, catalog)}
           </button>
+          {running && hasContent ? (
+            <button type="submit" className="send" aria-label="Send while it works" title={`Send while it works: ${whileWorking}`} disabled={!canSend}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 12l16-8-6 16-2-7z" /></svg>
+            </button>
+          ) : null}
           {running && props.canStop ? (
             <button type="button" className="send stop" aria-label="Stop" title="Stop" onClick={() => void props.onStop().catch((failure: unknown) => setError(errorMessage(failure)))}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
             </button>
-          ) : (
+          ) : running && hasContent ? null : (
             <button type="submit" className="send" aria-label="Send" disabled={!canSend}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 12l16-8-6 16-2-7z" /></svg>
             </button>

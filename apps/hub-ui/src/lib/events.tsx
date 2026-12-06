@@ -69,6 +69,7 @@ export function HubEventsProvider({ children }: { children: ReactNode }) {
         delay = 1000;
         setConnected(true);
         sendWatch();
+        present();
         if (everConnected) {
           emit({ type: 'reconnected' });
         }
@@ -104,13 +105,26 @@ export function HubEventsProvider({ children }: { children: ReactNode }) {
         }
         delay = 1000;
         connect();
+
       }
     };
 
     connect();
     document.addEventListener('visibilitychange', onVisible);
+
+    // "I'm here": while a hub page is in front of you, Telegram holds approval pings (they'd tell you what you're looking at).
+    const present = () => {
+      if (document.visibilityState === 'visible' && document.hasFocus() && socket?.readyState === WebSocket.OPEN) {
+        const frame: ClientFrame = { type: 'presence' };
+        socket.send(JSON.stringify(frame));
+      }
+    };
+    const heartbeat = setInterval(present, 30_000);
+    window.addEventListener('focus', present);
     return () => {
       stopped = true;
+      clearInterval(heartbeat);
+      window.removeEventListener('focus', present);
       document.removeEventListener('visibilitychange', onVisible);
       if (retry) {
         clearTimeout(retry);

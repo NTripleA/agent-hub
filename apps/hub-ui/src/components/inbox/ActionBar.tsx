@@ -5,6 +5,7 @@ import { useId, useRef, useState } from 'react';
 import type { InboxDetail } from '@contract';
 import { api, errorMessage } from '@/lib/api';
 import { snoozeChoices } from '@/lib/time';
+import { AlwaysAllow } from '../AlwaysAllow';
 
 /**
  * Approve / Send back with feedback / Snooze, from the Inbox design.
@@ -86,6 +87,10 @@ export function ActionBar({ detail, onActed }: { detail: InboxDetail; onActed: (
           Snooze
         </button>
       </div>
+      {!question && approval?.remember && !blocked ? (
+        <AlwaysAllow rules={approval.remember.rules} busy={busy !== null}
+          onPick={(scope) => void act('approve', () => api.approve(item.id, feedback.trim(), scope), 'approved')} />
+      ) : null}
       {snoozing ? (
         <div className="snooze-menu" role="group" aria-label="Snooze until">
           {snoozeChoices().map((choice) => (

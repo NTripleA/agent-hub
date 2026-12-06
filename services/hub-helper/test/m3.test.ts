@@ -116,7 +116,7 @@ test('the catalog offers only gated modes and says which plan pays, or that it c
   const catalog = await w.chats.catalog();
   const claude = catalog.agents.find((agent) => agent.agent === 'claude')!;
   const codex = catalog.agents.find((agent) => agent.agent === 'codex')!;
-  assert.deepEqual(claude.permissionModes.map((mode) => mode.value), ['default', 'acceptEdits', 'plan']);
+  assert.deepEqual(claude.permissionModes.map((mode) => mode.value), ['default', 'acceptEdits', 'hub_auto', 'auto', 'plan']);
   assert.deepEqual(codex.permissionModes.map((mode) => mode.value), ['acceptEdits']);
   assert.deepEqual(claude.models.map((model) => [model.value, model.efforts, model.defaultEffort]), [['sonnet', ['low', 'high'], 'high'], ['haiku', ['low'], 'low']]);
   assert.equal(claude.supportsClearContext, true);
@@ -207,7 +207,7 @@ test('modes the hub doesn\'t offer are refused, for new chats and for selection 
   await assert.rejects(w.chats.start({ folder, agent: 'claude', message: 'x', permissionMode: 'bypassPermissions' }), /isn't a mode/);
   const started = await w.chats.start({ folder, agent: 'claude', message: 'x', model: 'haiku', effort: 'low', permissionMode: 'plan' });
   assert.equal(w.channel.messages.at(-1)!.options.permissionMode, 'plan');
-  assert.throws(() => w.chats.setSelection(started.cloudcliSessionId, { model: 'sonnet', effort: 'high', permissionMode: 'auto' }), /isn't a mode/);
+  assert.throws(() => w.chats.setSelection(started.cloudcliSessionId, { model: 'sonnet', effort: 'high', permissionMode: 'bypassPermissions' }), /isn't a mode/);
   assert.deepEqual(w.chats.setSelection(started.cloudcliSessionId, { model: 'sonnet', effort: 'high', permissionMode: 'acceptEdits' }),
     { model: 'sonnet', effort: 'high', permissionMode: 'acceptEdits' });
   await w.chats.send(started.cloudcliSessionId, { content: 'go', attachments: [], force: false });

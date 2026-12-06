@@ -12,6 +12,7 @@ import { useState } from 'react';
 import type { Agent, ChatApprovalMarker, ChatMessage, ChatView, HandoffView } from '@contract';
 import { api, errorMessage } from '@/lib/api';
 import { AGENT_LABEL, HANDOFF_MARK, timeLabel, toolInputObject, toolSummary } from '@/lib/chat';
+import { AlwaysAllow } from '../AlwaysAllow';
 import { Markdown } from './Markdown';
 
 type Entry =
@@ -252,6 +253,10 @@ function ApprovalMarker({ approval, onChanged }: { approval: ChatApprovalMarker;
           ) : null}
           {approval.itemId ? <Link className="btn btn-secondary btn-small" href={`/inbox/?item=${encodeURIComponent(approval.itemId)}`}>Open in Inbox</Link> : null}
         </div>
+      ) : null}
+      {open && approval.remember && (approval.status === 'live' || approval.itemId) ? (
+        <AlwaysAllow rules={approval.remember.rules} busy={busy}
+          onPick={(scope) => void act(() => (approval.status === 'live' ? api.answerPrompt(approval.id, true, scope) : api.approve(approval.itemId!, '', scope)))} />
       ) : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
     </div>

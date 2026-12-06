@@ -12,6 +12,7 @@ import type { CloudCliRest } from './cloudcli/rest.js';
 import type { SessionChannel } from './cloudcli/socket.js';
 import { iso, newId, type Clock, type Db } from './db.js';
 import type { Logger } from './log.js';
+import { cloudcliMode, storedRules } from './rules.js';
 import { allowedToolsOf, hubSendOptions } from './session-options.js';
 
 export type Agent = 'claude' | 'codex';
@@ -57,7 +58,12 @@ export type ThreadSessionRow = {
 export type ThreadRow = { id: string; kind: string; title: string; folder: string; card_id: string | null; active_session_id: string | null; created_at: string; updated_at: string };
 
 /** Modes that skip the permission callback, so nothing could be gated (BUILD-PLAN.md section 1). Hub sessions never use them. */
-export const UNGATED_MODES = ['bypassPermissions', 'auto'];
+/**
+ * Modes that skip the permission callback, so nothing could be gated. Never used by hub sessions. Claude's own `auto`
+ * isn't here: you can pick it for a chat, knowing the hub can't stop anything in it (chats.ts says so in the picker);
+ * boards never offer it (boards.ts roleModes).
+ */
+export const UNGATED_MODES = ['bypassPermissions'];
 
 export function defaultMode(agent: Agent): string {
   return agent === 'codex' ? 'acceptEdits' : 'default';
@@ -175,7 +181,7 @@ export class ThreadService {
     const title = input.title ?? input.message.split('\n')[0]?.slice(0, 80) ?? 'Hub session';
     const { sessionId } = await this.rest.createSession({
       provider: input.agent, projectPath: folder, initialMessage: title,
-      ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), permissionMode,
+      ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), permissionMode: cloudcliMode(permissionMode),
     });
 
     const now = iso(this.clock());
@@ -261,7 +267,7 @@ export class ThreadService {
     const hubTools = input.agent === 'claude' ? claudeMcpConfigForChat(folder, this.mcpUrl) !== 'foreign' : true;
     const { sessionId } = await this.rest.createSession({
       provider: input.agent, projectPath: folder, initialMessage: thread.title,
-      ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), permissionMode: input.permissionMode,
+      ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), permissionMode: cloudcliMode(input.permissionMode),
     });
     const now = iso(this.clock());
     const id = newId(this.clock());
@@ -304,7 +310,7 @@ export class ThreadService {
   sendOptions(row: ThreadSessionRow, extra: Record<string, unknown> = {}): Record<string, unknown> {
     return {
       ...(row.model ? { model: row.model } : {}), ...(row.effort ? { effort: row.effort } : {}),
-      ...hubSendOptions(row.agent, row.permission_mode, allowedToolsOf(row), this.thread(row.thread_id)?.folder ?? null),
+      ...hubSendOptions(row.agent, row.permission_mode, allowedToolsOf(row), this.thread(row.thread_id)?.folder ?? null, storedRules(this.db, row.thread_id)),
       ...extra,
     };
   }

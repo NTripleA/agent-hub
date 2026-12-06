@@ -18,11 +18,12 @@ import type {
 import type { SessionChannel } from './cloudcli/socket.js';
 import type {
   Agent, AttachmentRecord, CatalogAgent, CatalogResponse, ChatApprovalMarker, ChatFolder, ChatHistory, ChatListItem, ChatListResponse,
-  ChatMessage, ChatView, FolderKind, HiddenChat, PermissionModeOption, ScheduledView, Selection,
+  ChatMessage, ChatView, Delivery, FolderKind, HiddenChat, PermissionModeOption, QueuedView, ScheduledView, Selection,
 } from './contract.js';
-import { getSetting, iso, setSetting, type Clock, type Db } from './db.js';
+import { getSetting, iso, newId, setSetting, type Clock, type Db } from './db.js';
 import type { ChatImages } from './chat-images.js';
 import type { HubEvents } from './events.js';
+import { HUB_AUTO, rememberOffer } from './rules.js';
 import { handoffView, type HandoffRow } from './handoffs.js';
 import { toChatMessage, type LiveSessions } from './live.js';
 import type { Logger } from './log.js';
@@ -74,6 +75,11 @@ const MODES: Record<Agent, PermissionModeOption[]> = {
   claude: [
     { value: 'default', label: 'Ask before acting', description: 'Asks before edits and commands. Prompts reach the Inbox and your phone.' },
     { value: 'acceptEdits', label: 'Accept edits', description: 'Edits files in this folder without asking; still asks before commands.' },
+    { value: HUB_AUTO, label: 'Auto · hub checks', description: 'The hub allows edits in this folder and everyday commands, and asks you for pushes, pull requests, '
+      + 'uploads, installs, network tools, sudo and anything outside the folder. It judges commands by their text, so a script Claude writes and runs '
+      + 'isn’t checked: a convenience, not a lock.' },
+    { value: 'auto', label: 'Claude auto', description: 'Claude Code’s own auto mode: Claude decides what to run. The hub can’t stop anything here, '
+      + 'pushes and uploads included, and you won’t see prompts in the Inbox.' },
     { value: 'plan', label: 'Plan only', description: 'Reads and plans; changes nothing until you switch modes.' },
   ],
   codex: [
@@ -133,6 +139,12 @@ export class ChatService {
     this.clock = deps.clock ?? Date.now;
     // CloudCLI announces new and renamed sessions; the list refetches, at most once a second.
     deps.live.on('sessions', () => this.changed());
+    // A run ended: send what was queued while it worked.
+    deps.live.on('event', (sessionId: string, event: ChatMessage) => {
+      if (event.kind === 'complete') {
+        void this.onRunEnded(sessionId, Boolean(event.aborted)).catch((error: unknown) => deps.log.warn('sending the queued messages failed', { sessionId, error }));
+      }
+    });
   }
 
   changed(): void {
@@ -449,12 +461,12 @@ export class ChatService {
       const ids = sessions.map((session) => session.id);
       const placeholders = ids.map(() => '?').join(', ');
       const approvals = db.prepare(`SELECT a.id, a.thread_session_id, a.agent, a.summary, a.status, a.source, a.received_at, a.interrupted_at,
-            a.decided_at, a.decision, a.decided_via, i.id AS item_id
+            a.decided_at, a.decision, a.decided_via, a.tool_name, a.input_json, i.id AS item_id
           FROM approvals a LEFT JOIN inbox_items i ON i.approval_id = a.id WHERE a.thread_session_id IN (${placeholders}) ORDER BY a.received_at`)
         .all(...ids) as Array<{
           id: string; thread_session_id: string; agent: Agent; summary: string | null; status: ChatApprovalMarker['status'];
           source: ChatApprovalMarker['source']; received_at: string; interrupted_at: string | null; decided_at: string | null;
-          decision: ChatApprovalMarker['decision']; decided_via: string | null; item_id: string | null;
+          decision: ChatApprovalMarker['decision']; decided_via: string | null; item_id: string | null; tool_name: string; input_json: string;
         }>;
       const bySessionId = new Map(sessions.map((session) => [session.id, session.cloudcli_session_id]));
       const handoffs = db.prepare('SELECT * FROM handoffs WHERE thread_id = ? ORDER BY created_at').all(thread.id) as HandoffRow[];
@@ -475,7 +487,7 @@ export class ChatService {
             id: approval.id, sessionId: bySessionId.get(approval.thread_session_id) ?? '', itemId: approval.item_id,
             agent: approval.agent, summary: approval.summary ?? '', status: approval.status, source: approval.source,
             receivedAt: approval.received_at, interruptedAt: approval.interrupted_at, decidedAt: approval.decided_at,
-            decision: approval.decision, decidedVia: approval.decided_via,
+            decision: approval.decision, decidedVia: approval.decided_via, remember: rememberOffer(db, approval),
           })),
         },
       };
@@ -506,6 +518,7 @@ export class ChatService {
       };
     }
 
+    const queued = base.thread ? this.queuedOf(base.thread.id) : [];
     const [run, tokens, scheduled] = await Promise.all([
       this.runState(active.cloudcliId),
       rest.tokenUsage(active.cloudcliId).then((usage) => ({ used: usage.used, total: usage.total })).catch(() => null),
@@ -520,6 +533,7 @@ export class ChatService {
       tokens,
       scheduled: scheduled.filter((message) => message.status === 'pending' || message.status === 'failed')
         .map((message): ScheduledView => ({ id: message.id, content: stripPreamble(message.content), scheduledFor: message.scheduledFor, status: message.status ?? 'pending' })),
+      queued,
     };
   }
 
@@ -616,8 +630,21 @@ export class ChatService {
     return folder;
   }
 
-  async send(sessionId: string, input: { content: string; attachments: AttachmentRecord[]; force: boolean; selection?: Selection | undefined }) {
+  async send(sessionId: string, input: { content: string; attachments: AttachmentRecord[]; force: boolean; selection?: Selection | undefined; queue?: boolean }):
+    Promise<{ sessionId: string; threadId: string; delivery: Delivery }> {
     const row = await this.activeRow(sessionId);
+    if (input.queue) {
+      const run = await this.runState(row.cloudcli_session_id);
+      if (run.running && !run.background) {
+        return { sessionId: row.cloudcli_session_id, threadId: row.thread_id, delivery: await this.whileRunning(row, input.content, input.attachments) };
+      }
+      if (this.queuedOf(row.thread_id).length > 0) {
+        // Held after a Stop: this one goes after them, all together.
+        this.enqueue(row.thread_id, input.content, input.attachments);
+        await this.flushQueue(row.cloudcli_session_id);
+        return { sessionId: row.cloudcli_session_id, threadId: row.thread_id, delivery: 'sent' };
+      }
+    }
     await this.guardIdle(row.cloudcli_session_id, input.force);
     if (input.selection) {
       this.applySelection(row, input.selection);
@@ -628,7 +655,107 @@ export class ChatService {
       input.attachments.length ? { attachments: input.attachments } : {});
     this.deps.events.publish({ type: 'thread.changed', id: row.thread_id });
     this.changed();
-    return { sessionId: row.cloudcli_session_id, threadId: row.thread_id };
+    return { sessionId: row.cloudcli_session_id, threadId: row.thread_id, delivery: 'sent' };
+  }
+
+  // ── Messages while the agent works ───────────────────────────────────────
+
+  /**
+   * Claude takes a message into its running turn (it reads it at its next step, as in Claude Code). Codex can't, and
+   * neither can a turn that's just ending: those wait in the queue and go when the run ends.
+   */
+  private async whileRunning(row: ThreadSessionRow, content: string, attachments: AttachmentRecord[]): Promise<Delivery> {
+    if (row.agent === 'claude' && row.preamble_sent && this.queuedOf(row.thread_id).length === 0) {
+      const steered = await this.deps.channel.steerMessage(row.cloudcli_session_id, content,
+        attachments.length ? { attachments } : {}).catch(() => 'unavailable' as const);
+      if (steered === 'accepted') {
+        this.deps.events.publish({ type: 'thread.changed', id: row.thread_id });
+        return 'steered';
+      }
+    }
+    this.enqueue(row.thread_id, content, attachments);
+    // The run may have ended while this was on its way: then nothing would send it.
+    const after = await this.runState(row.cloudcli_session_id);
+    if (!after.running && !this.deps.live.isRunning(row.cloudcli_session_id)) {
+      await this.flushQueue(row.cloudcli_session_id).catch((error: unknown) => this.deps.log.warn('sending the queued message failed', { error }));
+      return 'sent';
+    }
+    return 'queued';
+  }
+
+  private enqueue(threadId: string, content: string, attachments: AttachmentRecord[]): void {
+    this.deps.db.prepare('INSERT INTO queued_messages (id, thread_id, content, attachments_json, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(newId(this.clock()), threadId, content, JSON.stringify(attachments), iso(this.clock()));
+    this.deps.events.publish({ type: 'thread.changed', id: threadId });
+  }
+
+  private queuedRows(threadId: string) {
+    return this.deps.db.prepare('SELECT * FROM queued_messages WHERE thread_id = ? ORDER BY created_at, rowid').all(threadId) as
+      Array<{ id: string; content: string; attachments_json: string; created_at: string }>;
+  }
+
+  queuedOf(threadId: string): QueuedView[] {
+    return this.queuedRows(threadId).map((row) => ({
+      id: row.id, content: row.content, attachments: (JSON.parse(row.attachments_json) as unknown[]).length, createdAt: row.created_at,
+    }));
+  }
+
+  cancelQueued(id: string): { ok: true } {
+    const row = this.deps.db.prepare('SELECT thread_id FROM queued_messages WHERE id = ?').get(id) as { thread_id: string } | undefined;
+    if (!row) {
+      throw new NotFoundError('that message already went, or was removed');
+    }
+    this.deps.db.prepare('DELETE FROM queued_messages WHERE id = ?').run(id);
+    this.deps.events.publish({ type: 'thread.changed', id: row.thread_id });
+    return { ok: true };
+  }
+
+  /**
+   * The run ended: what was queued goes as one message, in order (as Claude Code and Codex do). Held after you press
+   * Stop, and while an approval waits for you, so a queued message never answers for you; "Send now" sends it then.
+   */
+  async onRunEnded(cloudcliSessionId: string, aborted: boolean): Promise<void> {
+    const row = this.deps.threads.sessionRow(cloudcliSessionId);
+    if (!row || aborted || this.queuedRows(row.thread_id).length === 0) {
+      if (row && aborted) {
+        this.deps.events.publish({ type: 'thread.changed', id: row.thread_id });
+      }
+      return;
+    }
+    const waiting = this.deps.db.prepare(`SELECT 1 FROM approvals a JOIN thread_sessions s ON s.id = a.thread_session_id
+        WHERE s.thread_id = ? AND a.status IN ('interrupting', 'waiting')`).get(row.thread_id);
+    if (waiting) {
+      this.deps.events.publish({ type: 'thread.changed', id: row.thread_id });
+      return;
+    }
+    await this.flushQueue(cloudcliSessionId);
+  }
+
+  /** Sends everything queued in this chat now, as one message. */
+  async flushQueue(sessionId: string): Promise<{ ok: true }> {
+    const row = await this.activeRow(sessionId);
+    const rows = this.queuedRows(row.thread_id);
+    if (rows.length === 0) {
+      return { ok: true };
+    }
+    const content = rows.map((entry) => entry.content).filter((text) => text.trim()).join('\n\n');
+    const attachments = rows.flatMap((entry) => JSON.parse(entry.attachments_json) as AttachmentRecord[]).slice(0, 10);
+    const remove = this.deps.db.prepare('DELETE FROM queued_messages WHERE id = ?');
+    for (const entry of rows) {
+      remove.run(entry.id);
+    }
+    try {
+      await this.send(row.cloudcli_session_id, { content, attachments, force: false });
+    } catch (error) {
+      // Back in the queue, as they were, for "Send now".
+      const restore = this.deps.db.prepare('INSERT INTO queued_messages (id, thread_id, content, attachments_json, created_at) VALUES (?, ?, ?, ?, ?)');
+      for (const entry of rows) {
+        restore.run(entry.id, row.thread_id, entry.content, entry.attachments_json, entry.created_at);
+      }
+      this.deps.events.publish({ type: 'thread.changed', id: row.thread_id });
+      throw error;
+    }
+    return { ok: true };
   }
 
   stop(sessionId: string): { ok: true } {
@@ -690,7 +817,9 @@ export class ChatService {
   async upload(name: string, mimeType: string, bytes: Buffer): Promise<AttachmentRecord> {
     const safeName = path.basename(name).replace(/[\u0000-\u001f]/g, '').slice(0, 200) || 'file';
     const stored = await this.deps.rest.uploadAttachment(safeName, mimeType, bytes);
-    return { path: stored.path, name: stored.name ?? safeName, mimeType: stored.mimeType ?? mimeType, size: stored.size ?? bytes.length };
+    const previewUrl = mimeType.startsWith('image/') ? this.deps.images?.registerBytes(bytes, mimeType) ?? null : null;
+    return { path: stored.path, name: stored.name ?? safeName, mimeType: stored.mimeType ?? mimeType, size: stored.size ?? bytes.length,
+      ...(previewUrl ? { previewUrl } : {}) };
   }
 
   /** Sessions this chat view should get live events for: every session of its thread. */

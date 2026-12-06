@@ -26,7 +26,7 @@ import { findFfmpeg, PeaksService } from './peaks.js';
 import { cloudCliConfigStale, maxApprovalTimeoutMinutes, selfTest } from './startup.js';
 import { McpEndpoint } from './mcp.js';
 import { OrchestratorService } from './orchestrator.js';
-import { TelegramNotifier } from './telegram.js';
+import { DEFAULT_TELEGRAM_DELAY_MINUTES, TELEGRAM_DELAY_KEY, TelegramNotifier } from './telegram.js';
 import { PowerService } from './power.js';
 import { ThreadService } from './threads.js';
 import { cloudcliTranscripts, UsageService } from './usage.js';
@@ -64,8 +64,13 @@ async function main(): Promise<void> {
     log.info('closed inbox items of archived boards', { count: swept });
   }
   let dispatcher: Dispatcher | null = null;
+  // You're "at the hub" while a focused hub page sends its heartbeat; approval pings wait until you leave.
+  let lastActiveAt = 0;
+  const presence = { mark: () => { lastActiveAt = Date.now(); } };
   const approvals = new ApprovalService({
     db, channel: socket, rest, notifier, events, log,
+    pingDelayMinutes: () => getSetting(db, TELEGRAM_DELAY_KEY, DEFAULT_TELEGRAM_DELAY_MINUTES),
+    lastActiveAt: () => lastActiveAt,
     onStageApproved: ({ cardId, purpose }) => dispatcher?.onStageApproved(cardId, purpose),
     beforeAction: ({ cardId, cloudcliSessionId }) => dispatcher?.beforeApprovedAction(cardId, cloudcliSessionId),
     timeoutMinutes: () => getSetting(db, APPROVAL_TIMEOUT_KEY, DEFAULT_APPROVAL_TIMEOUT_MINUTES),
@@ -125,7 +130,7 @@ async function main(): Promise<void> {
 
   const app = await createHttpServer({
     config: { ...config, mcpToken }, db, approvals, threads, mcp, events, log, maxApprovalTimeoutMinutes: maxTimeout,
-    peaks, keepAwake, telegram, uiDir: config.uiDir, chats, chatImages, handoffs, live, watchSessions: (sessionIds) => socket.subscribe(sessionIds),
+    peaks, keepAwake, telegram, uiDir: config.uiDir, chats, chatImages, presence, handoffs, live, watchSessions: (sessionIds) => socket.subscribe(sessionIds),
     boards, orchestrator, dot, usage,
     accounts: async () => {
       const catalog = await chats.catalog();

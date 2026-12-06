@@ -10,6 +10,7 @@
  *   Codex-only, so it isn't on the list. Everything else keeps prompting,
  *   except the file tools a board role pre-allows ("Board rules").
  */
+import { cloudcliMode } from './rules.js';
 export const HUB_TOOLS_ALLOWED_FOR_CLAUDE = [
   'mcp__agent-hub__request_review',
   'mcp__agent-hub__ask_user',
@@ -74,10 +75,12 @@ export function scopedAllowlist(allowedTools: readonly string[], folder: string 
   return rules;
 }
 
-export function hubSendOptions(agent: 'claude' | 'codex', permissionMode: string | null, allowedTools: readonly string[] = [], folder: string | null = null): Record<string, unknown> {
-  const extra = scopedAllowlist(allowedTools, folder);
+export function hubSendOptions(agent: 'claude' | 'codex', permissionMode: string | null, allowedTools: readonly string[] = [], folder: string | null = null,
+  rememberedRules: readonly string[] = []): Record<string, unknown> {
+  const extra = [...scopedAllowlist(allowedTools, folder), ...rememberedRules.filter((rule) => !allowedTools.includes(rule))];
   return {
-    permissionMode: permissionMode ?? (agent === 'codex' ? 'acceptEdits' : 'default'),
+    // "Auto · hub checks" runs as `default` in CloudCLI; the hub answers the prompts (approvals/policy.ts).
+    permissionMode: cloudcliMode(permissionMode ?? (agent === 'codex' ? 'acceptEdits' : 'default')),
     enforcePermissionMode: true,
     ...(agent === 'claude'
       ? { toolsSettings: { allowedTools: [...HUB_TOOLS_ALLOWED_FOR_CLAUDE, ...extra], disallowedTools: [], skipPermissions: false } }

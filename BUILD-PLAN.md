@@ -1502,3 +1502,29 @@ The Claude reading uses the SDK's `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_
   - Dot and the Inbox load with no errors.
 - **Results:** hub-helper 124/124; browser tests 36/36, three times.
 - **Live:** your real reading still passes the check.
+
+### Fewer prompts, queued messages, quieter Telegram (2026-12-06)
+
+From using the hub. Your choices: A (always allow) and B (hub auto) and C (Claude auto) all offered; a 5-minute ping delay;
+both "always allow" scopes.
+
+- **Always allow** (`approvals/policy.ts`, `rules.ts`, migration 006). Next to Allow once, in the Inbox and in the chat:
+  "Always allow in this chat" and "Always allow everywhere". A rule names each command by its prefix (`Bash(git diff:*)`;
+  two words for git, npm, gh and similar, never just `git`), or a folder for file tools. The hub answers matching prompts
+  itself and sends the rules with every message as Claude `allowedTools`. Never offered for gated commands: pushes, GitHub
+  writes, installs and package runners, publishing, network tools, sudo and system tools, inline code (`-c`, `-e`,
+  `$(...)`), history-destroying git, and writes outside the folder (following `cd`). Settings → Remembered permissions
+  lists and forgets them.
+- **Auto · hub checks** (`hub_auto`): CloudCLI runs the session as `default`; the hub allows what isn't gated and files in
+  the folder, and asks for the rest. It judges command text, so a script the agent writes and runs isn't checked: a
+  convenience, not a lock (the picker says so).
+- **Claude auto**: Claude Code's own `auto` mode is now offered for chats (not boards). The hub can't stop anything in it.
+- **Messages while the agent works**: Claude takes them into its running turn (`chat.steer`). Codex can't, so they wait in
+  `queued_messages` and go together when the run ends; held after Stop or while an approval waits ("Send now").
+  Changing CloudCLI to steer Codex would mean moving Codex onto its app-server: a large core change, not done.
+- **Telegram**: approval pings wait 5 minutes (Settings: 0–15) and go only if the approval is still open and no focused
+  hub page sent its 30-second "I'm here" in the last minute. Once per approval. Questions, reviews and reminders are
+  unchanged.
+- **"Approved from phone"** is now told by the browser (user agent), not by arriving through Tailscale: the Mac's Dock
+  app uses the Tailscale address too.
+- **Pictures** you send show in your message straight away (uploads get a `/api/chat-images` URL).

@@ -671,3 +671,12 @@ a.dw-row:hover { border-color: var(--border-strong); }
   .rail { display: none; }
   .page, .placeholder { padding: 20px 16px; }
 }
+
+/* Always allow (AlwaysAllow.tsx) and messages queued while the agent works (ThreadView.tsx). */
+.always-allow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.always-allow .hint { flex-basis: 100%; margin: 0; }
+.queued { display: flex; flex-direction: column; gap: 6px; background: var(--inset); border: 1px dashed var(--border-strong); border-radius: 10px; padding: 10px 12px; }
+.queued-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+.queued-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--text-2); }
+.queued-row .queued-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em; overflow: hidden; }
+.mode-warn { color: var(--warn); }

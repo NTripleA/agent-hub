@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
 import WebSocket from 'ws';
@@ -40,6 +41,11 @@ export interface SessionChannel extends EventEmitter {
    * (the run started), rejects with the protocol error code otherwise.
    */
   sendMessage(sessionId: string, content: string, options: Record<string, unknown>): Promise<void>;
+  /**
+   * Sends `chat.steer`: the message goes into the running turn and Claude reads it at its next step. Resolves
+   * `accepted`, or `unavailable` when no turn could take it (the run ended, or the agent can't be steered).
+   */
+  steerMessage(sessionId: string, content: string, options: Record<string, unknown>): Promise<'accepted' | 'unavailable'>;
   subscribe(sessionIds: string[]): void;
 }
 
@@ -47,6 +53,7 @@ const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 15_000;
 const RUNNING_POLL_MS = 3_000;
 const SEND_REFUSAL_WINDOW_MS = 1_500;
+const STEER_ANSWER_MS = 5_000;
 
 /**
  * hub-helper's one connection to CloudCLI's chat socket.
@@ -115,6 +122,34 @@ export class CloudCliSocket extends EventEmitter implements SessionChannel {
       try {
         this.send({ type: 'chat.send', sessionId, content, options });
         this.track(sessionId);
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
+    });
+  }
+
+  steerMessage(sessionId: string, content: string, options: Record<string, unknown>): Promise<'accepted' | 'unavailable'> {
+    const messageId = randomUUID();
+    return new Promise((resolve, reject) => {
+      const onEvent = (event: CloudCliEvent) => {
+        if (event.messageId !== messageId) {
+          return;
+        }
+        if (event.kind === 'chat_steer_accepted') {
+          cleanup();
+          resolve('accepted');
+        } else if (event.kind === 'protocol_error') {
+          cleanup();
+          resolve('unavailable');
+        }
+      };
+      // No answer in time: CloudCLI may still deliver it, so don't send it again; say it went in.
+      const timer = setTimeout(() => { cleanup(); resolve('accepted'); }, STEER_ANSWER_MS);
+      const cleanup = () => { clearTimeout(timer); this.off('event', onEvent); };
+      this.on('event', onEvent);
+      try {
+        this.send({ type: 'chat.steer', sessionId, messageId, content, options });
       } catch (error) {
         cleanup();
         reject(error);

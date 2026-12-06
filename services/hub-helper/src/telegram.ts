@@ -23,6 +23,9 @@ export type Ping = {
 
 export const TELEGRAM_ENABLED_KEY = 'telegram.enabled';
 export const TELEGRAM_DETAIL_KEY = 'telegram.detail';
+/** Minutes an approval waits before it's pinged (approvals/service.ts pingOverdue). */
+export const TELEGRAM_DELAY_KEY = 'telegram.approval_delay_minutes';
+export const DEFAULT_TELEGRAM_DELAY_MINUTES = 5;
 export type PingDetail = 'titles' | 'minimal';
 
 export interface Notifier {

@@ -107,12 +107,12 @@ test('background work needs a confirm before sending; a busy run offers Stop', a
   await expect.poll(async () => (await h.state()).frames).toContainEqual({ type: 'chat.abort', sessionId: 'chat-claude' });
 });
 
-test('the picker: model and effort from the catalog, read-only billing, gated modes only; Tab cycles modes', async ({ page, request }) => {
+test('the picker: model and effort from the catalog, read-only billing, the modes the hub offers; Tab cycles modes', async ({ page, request }) => {
   const h = hub(request);
   await openChat(page, 'Fix the checkout page');
   await page.getByRole('button', { name: /Claude Code · default model/ }).click();
   const picker = page.getByRole('dialog', { name: 'Agent and model' });
-  await expect(picker.getByRole('radiogroup', { name: 'Permissions' }).getByRole('radio')).toHaveText(['Ask before acting', 'Accept edits', 'Plan only']);
+  await expect(picker.getByRole('radiogroup', { name: 'Permissions' }).getByRole('radio')).toHaveText(['Ask before acting', 'Accept edits', 'Auto · hub checks', 'Claude auto', 'Plan only']);
   await expect(picker.getByText('Claude account')).toBeVisible();
   await picker.getByRole('radio', { name: /haiku/ }).click();
   await picker.getByRole('radiogroup', { name: 'Reasoning effort' }).getByRole('radio', { name: 'low', exact: true }).click();

@@ -39,6 +39,17 @@ export class ChatImages {
     return null;
   }
 
+  /** An uploaded picture (bytes as sent), for the message you just sent. */
+  registerBytes(bytes: Buffer, type: string): string | null {
+    const kind = type.toLowerCase();
+    if (!TYPES[kind] || bytes.length === 0 || bytes.length > MAX_FILE_BYTES) {
+      return null;
+    }
+    const id = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+    this.put(id, { kind: 'bytes', type: kind, bytes });
+    return `/api/chat-images/${id}${TYPES[kind]}`;
+  }
+
   get(id: string): { type: string; bytes: Buffer } | null {
     const entry = this.entries.get(id);
     if (!entry) {

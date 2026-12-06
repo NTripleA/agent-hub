@@ -29,6 +29,7 @@ export function hub(request: APIRequestContext) {
       uploads: Array<{ name: string; mimeType: string; size: number }>;
       cleared: string[];
       archived: string[];
+      steered: Array<{ sessionId: string; content: string }>;
       deleted: string[];
       subscribed: string[];
       repo: string;

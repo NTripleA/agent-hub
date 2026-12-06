@@ -21,8 +21,11 @@ import type { ChatSubscribed, CloudCliEvent, PendingPermission, SessionChannel }
 import { iso, newId, type Clock, type Db } from '../db.js';
 import type { HubEvents } from '../events.js';
 import type { Logger } from '../log.js';
+import type { RememberScope } from '../contract.js';
 import type { Notifier } from '../telegram.js';
 import { actionHash, summarizeAction } from './action.js';
+import { addRules, HUB_AUTO, rememberOffer, storedRules } from '../rules.js';
+import { allowedByRules, autoDecision } from './policy.js';
 import { allowedToolsOf, hubSendOptions } from '../session-options.js';
 import { parseApprovable, parseInstall, runApprovable, type ApprovableAction, type ApprovableResult, type InstallRequest } from './approvable.js';
 
@@ -115,7 +118,14 @@ export type ApprovalDeps = {
   onStageApproved?: (item: { id: string; cardId: string; purpose: 'spec_review' | 'stage_review'; feedback: string | null }) => void;
   /** Right before the hub runs an approved Codex action: the dispatcher commits the card's work first (Codex can't write .git). */
   beforeAction?: (approval: { cardId: string | null; cloudcliSessionId: string }) => void;
+  /** Minutes an approval waits before Telegram pings about it (Settings; default 5). */
+  pingDelayMinutes?: () => number;
+  /** When you last had the hub open and in front of you (ms), or 0. A ping waits while you're there. */
+  lastActiveAt?: () => number;
 };
+
+/** You count as looking at the hub for this long after its last "I'm here" from a focused page. */
+const PRESENT_MS = 60_000;
 
 const SWEEP_MS = 15_000;
 const GRANT_LIFETIME_MS = 30 * 60_000;
@@ -128,6 +138,7 @@ export class ApprovalService {
   private readonly clock: Clock;
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private sweepTimer: NodeJS.Timeout | null = null;
+  private readonly pinged = new Set<string>();
   private readonly titles = new Map<string, string>();
   private readonly listeners: Array<() => void> = [];
 
@@ -253,6 +264,17 @@ export class ApprovalService {
     }
 
     const threadSession = this.threadSession(prompt.sessionId);
+    if (threadSession && threadSession.agent === 'claude') {
+      // Remembered "Always allow" rules, then "Auto · hub checks": the hub answers itself (approvals/policy.ts).
+      const facts = { toolName: prompt.toolName, input: prompt.input, folder: this.deps.folderFor?.(threadSession.id) ?? null };
+      const by = allowedByRules(facts, storedRules(this.deps.db, threadSession.thread_id)) ? 'a remembered rule'
+        : threadSession.permission_mode === HUB_AUTO && autoDecision(facts).allow ? 'auto mode' : null;
+      if (by) {
+        this.deps.channel.send({ type: 'chat.permission-response', requestId: prompt.requestId, allow: true });
+        this.deps.log.info(`allowed by ${by}`, { sessionId: prompt.sessionId, tool: prompt.toolName });
+        return;
+      }
+    }
     const cardId = threadSession ? this.cardFor(threadSession.thread_id) : null;
     const interruptible = threadSession ? 1 : 0; // D9: chats the hub didn't start are pinged, never interrupted
     const id = newId(this.clock());
@@ -269,9 +291,7 @@ export class ApprovalService {
     this.createInboxItem(approval, `${AGENT_NAME[agent]} asks: ${summary}`, title);
     this.schedule(approval);
     this.publish(approval);
-    void this.deps.notifier.notify({ dedupeKey: `approval:${id}:asked`, targetKind: 'approval', targetId: id, title,
-      need: interruptible ? `approval requested · pauses in ${this.deps.timeoutMinutes()} min if unanswered` : 'approval requested',
-      linkPath: `/inbox/${this.inboxIdFor(id)}` });
+    // Telegram waits (pingOverdue): most prompts are answered within minutes, often while you're looking.
   }
 
   private onResolvedElsewhere(requestId: string): void {
@@ -317,9 +337,38 @@ export class ApprovalService {
     this.timers.set(approval.id, timer);
   }
 
+  /**
+   * Telegram pings for approvals still open after the delay (default 5 min), and only while you're away from the hub:
+   * a focused hub page within the last minute holds the ping until you leave. One ping per approval.
+   */
+  private async pingOverdue(now: number): Promise<void> {
+    const delayMs = Math.max(0, this.deps.pingDelayMinutes?.() ?? 5) * 60_000;
+    if (now - (this.deps.lastActiveAt?.() ?? 0) < PRESENT_MS) {
+      return;
+    }
+    const due = this.all(`SELECT a.* FROM approvals a WHERE a.status IN ('live', 'interrupting', 'waiting') AND a.received_at <= ?
+        AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.dedupe_key = 'approval:' || a.id || ':asked' AND n.status = 'sent')
+        AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.dedupe_key = 'approval:' || a.id || ':paused' AND n.status = 'sent')`, iso(now - delayMs));
+    for (const approval of due) {
+      // Once per approval, even when Telegram isn't set up or failed (the notifier records and retries its own sends).
+      if (this.pinged.has(approval.id)) {
+        continue;
+      }
+      this.pinged.add(approval.id);
+      const title = await this.titleFor(approval.cloudcli_session_id, approval.card_id);
+      const waited = Math.max(1, Math.round((now - Date.parse(approval.received_at)) / 60_000));
+      const need = approval.source === 'agent_request' ? `${AGENT_NAME[approval.agent]} paused for your OK · waiting ${waited} min`
+        : approval.status === 'live' && approval.interruptible ? `approval waiting ${waited} min · pauses at ${this.deps.timeoutMinutes()} min`
+        : `approval waiting ${waited} min`;
+      await this.deps.notifier.notify({ dedupeKey: `approval:${approval.id}:asked`, targetKind: 'approval', targetId: approval.id, title, need,
+        linkPath: `/inbox/${this.inboxIdFor(approval.id)}` });
+    }
+  }
+
   /** Interrupts overdue prompts, settles stuck interrupts, reopens snoozed items, retries pending deliveries. */
   async sweep(): Promise<void> {
     const now = this.clock();
+    await this.pingOverdue(now);
     for (const approval of this.all("SELECT * FROM approvals WHERE status = 'live' AND interruptible = 1 AND timeout_at <= ?", iso(now))) {
       this.interrupt(approval);
     }
@@ -420,26 +469,62 @@ export class ApprovalService {
       this.moveCardToNeedsYou(cardId, 'approval', { approvalId: id });
     }
     this.publish(approval);
-    void this.deps.notifier.notify({ dedupeKey: `approval:${id}:asked`, targetKind: 'approval', targetId: id, title,
-      need: `${AGENT_NAME[threadSession.agent]} paused for your OK`, linkPath: `/inbox/${this.inboxIdFor(id)}` });
     return approval;
   }
 
   // ── your decisions ───────────────────────────────────────────────────────
 
   /** Allow or deny a prompt that is still live (before its timeout). */
-  answerLive(approvalId: string, allow: boolean, message: string | null, via: Via): ApprovalRow {
+  answerLive(approvalId: string, allow: boolean, message: string | null, via: Via, remember: RememberScope | null = null): ApprovalRow {
     const approval = this.get(approvalId);
     if (approval.status !== 'live' || !approval.cloudcli_request_id) {
       throw new ConflictError(`approval is ${approval.status}, not waiting for a live answer`);
     }
+    if (allow && remember) {
+      this.remember(approval, remember);
+    }
     this.deps.channel.send({ type: 'chat.permission-response', requestId: approval.cloudcli_request_id, allow,
       ...(message ? { message } : {}) });
-    return this.finish(approval, allow ? 'done' : 'rejected', { decision: allow ? 'allow' : 'deny', decided_via: via, feedback: message });
+    const finished = this.finish(approval, allow ? 'done' : 'rejected', { decision: allow ? 'allow' : 'deny', decided_via: via, feedback: message });
+    if (allow && remember) {
+      this.answerCoveredPrompts(via);
+    }
+    return finished;
+  }
+
+  /** Stores the rules "Always allow" offers for this approval (in its chat, or everywhere). */
+  private remember(approval: ApprovalRow, scope: RememberScope): void {
+    const offer = rememberOffer(this.deps.db, approval);
+    if (!offer) {
+      throw new ConflictError('This one can’t be always allowed: pushes, pull requests, uploads, installs and changes outside the folder always ask.');
+    }
+    const threadId = approval.thread_session_id
+      ? (this.deps.db.prepare('SELECT thread_id FROM thread_sessions WHERE id = ?').get(approval.thread_session_id) as { thread_id: string } | undefined)?.thread_id ?? null
+      : null;
+    addRules(this.deps.db, scope, threadId, offer.rules, this.clock());
+    this.deps.log.info('remembered permission rules', { scope, rules: offer.rules });
+  }
+
+  /** Other prompts already waiting that a rule just remembered now covers: allowed too. */
+  private answerCoveredPrompts(via: Via): void {
+    for (const other of this.all("SELECT * FROM approvals WHERE status = 'live' AND source = 'live_prompt' AND agent = 'claude' AND thread_session_id IS NOT NULL")) {
+      const session = this.deps.db.prepare('SELECT thread_id FROM thread_sessions WHERE id = ?').get(other.thread_session_id) as { thread_id: string } | undefined;
+      let input: unknown = null;
+      try {
+        input = JSON.parse(other.input_json);
+      } catch {
+        continue;
+      }
+      const facts = { toolName: other.tool_name, input, folder: this.deps.folderFor?.(other.thread_session_id!) ?? null };
+      if (session && other.cloudcli_request_id && allowedByRules(facts, storedRules(this.deps.db, session.thread_id))) {
+        this.deps.channel.send({ type: 'chat.permission-response', requestId: other.cloudcli_request_id, allow: true });
+        this.finish(other, 'done', { decision: 'allow', decided_via: via });
+      }
+    }
   }
 
   /** "Approve and continue" from the inbox, for every kind of item. */
-  async approve(inboxId: string, feedback: string | null, via: Via): Promise<{ queued: boolean }> {
+  async approve(inboxId: string, feedback: string | null, via: Via, remember: RememberScope | null = null): Promise<{ queued: boolean }> {
     const item = this.inboxItem(inboxId);
     if (item.kind === 'question') {
       throw new ConflictError('a question needs an answer, not an approval');
@@ -459,11 +544,14 @@ export class ApprovalService {
     }
     const approval = this.get(item.approval_id);
     if (approval.status === 'live') {
-      this.answerLive(approval.id, true, null, via);
+      this.answerLive(approval.id, true, null, via, remember);
       return { queued: false };
     }
     if (approval.status !== 'waiting') {
       throw new ConflictError(`approval is ${approval.status}`);
+    }
+    if (remember) {
+      this.remember(approval, remember);
     }
     this.run('UPDATE approvals SET decision = ?, decided_via = ?, decided_at = ?, feedback = ? WHERE id = ?',
       'allow', via, iso(this.clock()), feedback, approval.id);
@@ -588,7 +676,8 @@ export class ApprovalService {
   private sendOptionsFor(cloudcliSessionId: string): Record<string, unknown> {
     const threadSession = this.threadSession(cloudcliSessionId);
     return threadSession
-      ? hubSendOptions(threadSession.agent, threadSession.permission_mode, allowedToolsOf(threadSession), this.deps.folderFor?.(threadSession.id) ?? null)
+      ? hubSendOptions(threadSession.agent, threadSession.permission_mode, allowedToolsOf(threadSession), this.deps.folderFor?.(threadSession.id) ?? null,
+        storedRules(this.deps.db, threadSession.thread_id))
       : { enforcePermissionMode: true };
   }
 
@@ -625,7 +714,8 @@ export class ApprovalService {
         permissionMode = null;
       }
     }
-    return hubSendOptions(approval.agent, permissionMode, allowedToolsOf(threadSession), threadSession ? this.deps.folderFor?.(threadSession.id) ?? null : null);
+    return hubSendOptions(approval.agent, permissionMode, allowedToolsOf(threadSession), threadSession ? this.deps.folderFor?.(threadSession.id) ?? null : null,
+      threadSession ? storedRules(this.deps.db, threadSession.thread_id) : []);
   }
 
   private finish(approval: ApprovalRow, status: ApprovalStatus,

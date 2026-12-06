@@ -116,3 +116,20 @@ export function writeRoute(route: ChatRoute, push = false): void {
     window.history.replaceState(window.history.state, '', url);
   }
 }
+
+/** A remembered permission rule in words: `Bash(git diff:*)` is "git diff", `Edit(//Users/me/x/**)` is "edits in /Users/me/x". */
+export function ruleLabel(rule: string): string {
+  const bash = /^Bash\((.+):\*\)$/.exec(rule);
+  if (bash) {
+    return bash[1]!;
+  }
+  const files = /^(Edit|Read)\(\/(.+)\/\*\*\)$/.exec(rule);
+  if (files) {
+    return `${files[1] === 'Edit' ? 'edits' : 'reading'} in ${files[2]!.replace(/\\(.)/g, '$1')}`;
+  }
+  const web = /^WebFetch\(domain:(.+)\)$/.exec(rule);
+  if (web) {
+    return `fetching from ${web[1]}`;
+  }
+  return rule;
+}

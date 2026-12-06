@@ -396,7 +396,7 @@ app.post('/__test/chat/running', async (request) => {
   const { session, running, background } = body(z.object({ session: z.string(), running: z.boolean(), background: z.boolean().default(false) }), request.body);
   world.cloud.runningList = world.cloud.runningList.filter((entry) => entry.sessionId !== session);
   if (running) {
-    world.cloud.runningList.push({ sessionId: session, provider: 'claude', startedAt: Date.now(), lastSeq: 1, background });
+    world.cloud.runningList.push({ sessionId: session, provider: world.cloud.sessions.get(session)?.provider ?? 'claude', startedAt: Date.now(), lastSeq: 1, background });
   }
   return { ok: true };
 });
@@ -404,6 +404,7 @@ app.post('/__test/chat/running', async (request) => {
 app.get('/__test/chat/state', async () => ({
   created: world.cloud.created,
   archived: [...world.cloud.archived.keys()],
+  steered: world.channel.steered,
   deleted: world.cloud.deleted,
   scheduled: world.cloud.scheduled,
   uploads: world.cloud.uploads,

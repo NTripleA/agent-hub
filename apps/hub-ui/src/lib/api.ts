@@ -5,7 +5,7 @@
  */
 import type {
   AccountsResponse, Agent, ApiError, AttachmentRecord, DotSettings, DotView, ReminderView, Repeat, UsageResponse, BoardDetail, BoardResponse, BoardSummary, CardColumn, CardEvent, CardView, CatalogResponse, ChatHistory,
-  ChatListResponse, ChatView, HandoffView, HiddenChat, HealthResponse, InboxCategory, InboxDetail, InboxListResponse, Peaks, RoleConfig, ScheduledView, Selection,
+  ChatListResponse, ChatView, Delivery, HandoffView, HiddenChat, PermissionRuleView, RememberScope, HealthResponse, InboxCategory, InboxDetail, InboxListResponse, Peaks, RoleConfig, ScheduledView, Selection,
   SettingsResponse, StageRole,
 } from '@contract';
 
@@ -60,13 +60,15 @@ export const api = {
   inbox: (status: ListStatus, category: InboxCategory | null, signal?: AbortSignal) =>
     request<InboxListResponse>('GET', `/api/inbox?status=${status}${category ? `&category=${category}` : ''}`, undefined, signal),
   item: (id: string, signal?: AbortSignal) => request<InboxDetail>('GET', `/api/inbox/${encodeURIComponent(id)}`, undefined, signal),
-  approve: (id: string, feedback: string) => request<{ ok: true }>('POST', `/api/inbox/${encodeURIComponent(id)}/approve`, feedback ? { feedback } : {}),
+  approve: (id: string, feedback: string, remember?: RememberScope) =>
+    request<{ ok: true }>('POST', `/api/inbox/${encodeURIComponent(id)}/approve`, { ...(feedback ? { feedback } : {}), ...(remember ? { remember } : {}) }),
   sendBack: (id: string, feedback: string) => request<{ ok: true }>('POST', `/api/inbox/${encodeURIComponent(id)}/send-back`, { feedback }),
   snooze: (id: string, until: Date) => request<{ ok: true }>('POST', `/api/inbox/${encodeURIComponent(id)}/snooze`, { until: until.toISOString() }),
   peaks: (mediaId: string, signal?: AbortSignal) => request<Peaks>('GET', `/api/media/${encodeURIComponent(mediaId)}/peaks`, undefined, signal),
   settings: () => request<SettingsResponse>('GET', '/api/settings'),
   updateSettings: (patch: {
     approvalTimeoutMinutes?: number; keepAwake?: boolean; chatImportRoots?: string[]; telegramEnabled?: boolean; telegramDetail?: 'titles' | 'minimal';
+    telegramApprovalDelayMinutes?: number;
     dot?: Partial<DotSettings>;
   }) => request<SettingsResponse>('PATCH', '/api/settings', patch),
   testTelegram: () => request<{ sent: boolean; error: string | null }>('POST', '/api/settings/telegram/test'),
@@ -84,8 +86,11 @@ export const api = {
     request<ChatHistory>('GET', `/api/chats/${encodeURIComponent(sessionId)}/messages?limit=${limit}&offset=${offset}`, undefined, signal),
   newChat: (input: { folder: string | null; agent: Agent; model?: string; effort?: string; permissionMode?: string; message: string; attachments: AttachmentRecord[] }) =>
     request<{ cloudcliSessionId: string; threadId: string }>('POST', '/api/chats', input),
-  send: (sessionId: string, input: { content: string; attachments: AttachmentRecord[]; force?: boolean; selection?: Selection }) =>
-    request<{ sessionId: string; threadId: string }>('POST', `/api/chats/${encodeURIComponent(sessionId)}/messages`, input),
+  send: (sessionId: string, input: { content: string; attachments: AttachmentRecord[]; force?: boolean; selection?: Selection; queue?: boolean }) =>
+    request<{ sessionId: string; threadId: string; delivery: Delivery }>('POST', `/api/chats/${encodeURIComponent(sessionId)}/messages`, {
+      ...input, attachments: input.attachments.map(({ previewUrl: _previewUrl, ...file }) => file) }),
+  cancelQueued: (id: string) => request<{ ok: true }>('DELETE', `/api/chats/queued/${encodeURIComponent(id)}`),
+  sendQueued: (sessionId: string) => request<{ ok: true }>('POST', `/api/chats/${encodeURIComponent(sessionId)}/queue/send`),
   stop: (sessionId: string) => request<{ ok: true }>('POST', `/api/chats/${encodeURIComponent(sessionId)}/stop`),
   setSelection: (sessionId: string, selection: Selection) => request<Selection>('PUT', `/api/chats/${encodeURIComponent(sessionId)}/selection`, selection),
   clearContext: (sessionId: string) => request<{ ok: true }>('POST', `/api/chats/${encodeURIComponent(sessionId)}/clear-context`),
@@ -97,7 +102,10 @@ export const api = {
   editHandoff: (id: string, summary: string) => request<HandoffView>('PUT', `/api/handoffs/${encodeURIComponent(id)}`, { summary }),
   sendHandoff: (id: string) => request<{ sessionId: string; handoff: HandoffView }>('POST', `/api/handoffs/${encodeURIComponent(id)}/send`),
   discardHandoff: (id: string) => request<HandoffView>('POST', `/api/handoffs/${encodeURIComponent(id)}/discard`),
-  answerPrompt: (approvalId: string, allow: boolean) => request<unknown>('POST', `/api/approvals/${encodeURIComponent(approvalId)}/answer`, { allow }),
+  answerPrompt: (approvalId: string, allow: boolean, remember?: RememberScope) =>
+    request<unknown>('POST', `/api/approvals/${encodeURIComponent(approvalId)}/answer`, { allow, ...(remember ? { remember } : {}) }),
+  permissionRules: (signal?: AbortSignal) => request<{ rules: PermissionRuleView[] }>('GET', '/api/permission-rules', undefined, signal),
+  forgetRule: (id: string) => request<{ ok: true }>('DELETE', `/api/permission-rules/${encodeURIComponent(id)}`),
   // ── Board ──
   boards: (signal?: AbortSignal) => request<BoardSummary[]>('GET', '/api/boards', undefined, signal),
   newBoard: (input: { name: string; folder: string; cardPrefix?: string }) => request<BoardDetail>('POST', '/api/boards', input),

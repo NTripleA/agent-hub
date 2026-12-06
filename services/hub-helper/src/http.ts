@@ -31,7 +31,8 @@ import type { DotService } from './dot.js';
 import type { HandoffService } from './handoffs.js';
 import type { LiveSessions } from './live.js';
 import type { OrchestratorService } from './orchestrator.js';
-import { TELEGRAM_DETAIL_KEY, TELEGRAM_ENABLED_KEY } from './telegram.js';
+import { DEFAULT_TELEGRAM_DELAY_MINUTES, TELEGRAM_DELAY_KEY, TELEGRAM_DETAIL_KEY, TELEGRAM_ENABLED_KEY } from './telegram.js';
+import { listRules, removeRule } from './rules.js';
 import type { UsageService } from './usage.js';
 import { getSetting, setSetting, type Db } from './db.js';
 import type { HubEvents } from './events.js';
@@ -64,6 +65,8 @@ export type HttpDeps = {
   chats?: ChatService;
   /** History pictures handed out by the chat service. */
   chatImages?: ChatImages;
+  /** Records that you're looking at the hub (a focused page's heartbeat). */
+  presence?: { mark: () => void };
   handoffs?: HandoffService;
   live?: LiveSessions;
   /** Subscribes hub-helper's CloudCLI socket to these sessions, so a watched run's events arrive. */
@@ -98,9 +101,13 @@ function sameSecret(given: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** Who sent the request, for `decided_via`: the phone arrives through tailscale serve. */
-function via(request: FastifyRequest): Via {
-  return request.headers['tailscale-user-login'] ? 'phone' : 'desktop';
+/**
+ * Who answered, for `decided_via`: told by the browser, not the route in. The Mac's Dock app comes through
+ * tailscale serve just like the phone does.
+ */
+export function via(request: FastifyRequest): Via {
+  const agent = String(request.headers['user-agent'] ?? '');
+  return /iPhone|iPad|iPod|Android|Mobile/i.test(agent) ? 'phone' : 'desktop';
 }
 
 export const APPROVAL_TIMEOUT_KEY = 'approval.timeout_minutes';
@@ -193,6 +200,7 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
       configured: deps.telegram?.configured ?? false,
       enabled: getSetting(deps.db, TELEGRAM_ENABLED_KEY, true),
       detail: getSetting<'titles' | 'minimal'>(deps.db, TELEGRAM_DETAIL_KEY, 'titles'),
+      approvalDelayMinutes: getSetting(deps.db, TELEGRAM_DELAY_KEY, DEFAULT_TELEGRAM_DELAY_MINUTES),
     },
     dot: deps.dot?.settings() ?? ({ folder: '', model: null, effort: null, quietStart: null, quietEnd: null, morningEnabled: false, morningAt: '07:00', watchedBoards: [] } satisfies DotSettings),
     chatImportRoots: getSetting<string[]>(deps.db, CHAT_IMPORT_ROOTS_KEY, []),
@@ -208,6 +216,7 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
       chatImportRoots: z.array(z.string().min(1).max(1024)).max(50).optional(),
       telegramEnabled: z.boolean().optional(),
       telegramDetail: z.enum(['titles', 'minimal']).optional(),
+      telegramApprovalDelayMinutes: z.number().int().min(0).max(60).optional(),
       dot: z.object({
         folder: z.string().min(1).max(1024),
         model: z.string().max(200).nullable(),
@@ -224,6 +233,9 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
     }
     if (body.telegramDetail !== undefined) {
       setSetting(deps.db, TELEGRAM_DETAIL_KEY, body.telegramDetail);
+    }
+    if (body.telegramApprovalDelayMinutes !== undefined) {
+      setSetting(deps.db, TELEGRAM_DELAY_KEY, body.telegramApprovalDelayMinutes);
     }
     if (body.dot !== undefined) {
       if (!deps.dot) {
@@ -294,8 +306,9 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
 
   app.post('/api/inbox/:id/approve', async (request) => {
     const { id: itemId } = id.parse(request.params);
-    const { feedback } = z.object({ feedback: z.string().max(4000).optional() }).parse(request.body ?? {});
-    const { queued } = await deps.approvals.approve(itemId, feedback?.trim() || null, via(request));
+    const { feedback, remember } = z.object({ feedback: z.string().max(4000).optional(), remember: z.enum(['thread', 'global']).optional() })
+      .parse(request.body ?? {});
+    const { queued } = await deps.approvals.approve(itemId, feedback?.trim() || null, via(request), remember ?? null);
     return { ok: true, queued };
   });
 
@@ -317,8 +330,18 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
 
   app.post('/api/approvals/:id/answer', async (request) => {
     const { id: approvalId } = id.parse(request.params);
-    const { allow, message } = z.object({ allow: z.boolean(), message: z.string().max(2000).optional() }).parse(request.body);
-    return deps.approvals.answerLive(approvalId, allow, message ?? null, via(request));
+    const { allow, message, remember } = z.object({ allow: z.boolean(), message: z.string().max(2000).optional(), remember: z.enum(['thread', 'global']).optional() })
+      .parse(request.body);
+    return deps.approvals.answerLive(approvalId, allow, message ?? null, via(request), remember ?? null);
+  });
+
+  // Remembered permissions ("Always allow"), for Settings.
+  app.get('/api/permission-rules', async () => ({ rules: listRules(deps.db) }));
+  app.delete('/api/permission-rules/:id', async (request) => {
+    if (!removeRule(deps.db, id.parse(request.params).id)) {
+      throw new NotFoundError('rule not found');
+    }
+    return { ok: true };
   });
 
   app.post('/api/threads', async (request) => {
@@ -404,6 +427,10 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
       try {
         frame = JSON.parse(raw.toString()) as ClientFrame;
       } catch {
+        return;
+      }
+      if (frame?.type === 'presence') {
+        deps.presence?.mark();
         return;
       }
       if (frame?.type !== 'watch' || !Array.isArray(frame.sessionIds)) {
@@ -509,6 +536,8 @@ function registerChatRoutes(app: FastifyInstance, deps: HttpDeps): void {
       attachments: z.array(attachment).max(10).default([]),
       force: z.boolean().default(false),
       selection: selection.optional(),
+      // While the agent works: into its turn (Claude) or queued for the run's end, instead of "busy".
+      queue: z.boolean().default(false),
     }).refine((value) => value.content.trim().length > 0 || value.attachments.length > 0, 'write a message or attach a file').parse(request.body);
     return chats().chats.send(sessionId, body);
   });
@@ -529,6 +558,8 @@ function registerChatRoutes(app: FastifyInstance, deps: HttpDeps): void {
   });
 
   app.delete('/api/chats/scheduled/:id', async (request) => chats().chats.cancelScheduled(handoffId.parse(request.params).id));
+  app.delete('/api/chats/queued/:id', async (request) => chats().chats.cancelQueued(handoffId.parse(request.params).id));
+  app.post('/api/chats/:sessionId/queue/send', async (request) => chats().chats.flushQueue(session.parse(request.params).sessionId));
 
   app.post('/api/chats/:sessionId/handoffs', async (request) => {
     const { sessionId } = session.parse(request.params);

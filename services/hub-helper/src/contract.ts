@@ -73,6 +73,8 @@ export type ApprovalView = {
   decision: 'allow' | 'deny' | null;
   decided_via: string | null;
   feedback: string | null;
+  /** What "Always allow" would remember; null when it isn't offered (pushes, uploads, installs, Codex, decided). */
+  remember: { rules: string[] } | null;
   /** Output of a command the hub ran (Codex), parsed. */
   result: { exitCode: number | null; signal: string | null; stdout: string; stderr: string; timedOut: boolean; error?: string } | null;
   interrupted_at: string | null;
@@ -105,7 +107,7 @@ export type SettingsResponse = {
   chatImportRoots: string[];
   approvalTimeoutMinutesMax: number;
   keepAwake: KeepAwakeState;
-  telegram: { configured: boolean; enabled: boolean; detail: 'titles' | 'minimal' };
+  telegram: { configured: boolean; enabled: boolean; detail: 'titles' | 'minimal'; approvalDelayMinutes: number };
   dot: DotSettings;
 };
 
@@ -222,7 +224,15 @@ export type ChatApprovalMarker = {
   decidedAt: string | null;
   decision: 'allow' | 'deny' | null;
   decidedVia: string | null;
+  /** What "Always allow" would remember; null when it isn't offered. */
+  remember: { rules: string[] } | null;
 };
+
+/** A remembered permission (Settings → Remembered permissions). */
+export type PermissionRuleView = { id: string; scope: 'thread' | 'global'; rule: string; createdAt: string; threadTitle: string | null };
+
+/** "Always allow": just this chat, or every hub chat. */
+export type RememberScope = 'thread' | 'global';
 
 export type ScheduledView = { id: string; content: string; scheduledFor: string; status: string };
 
@@ -247,7 +257,14 @@ export type ChatView = {
   run: RunState;
   tokens: { used: number; total: number } | null;
   scheduled: ScheduledView[];
+  /** Messages written while the agent worked, sent together when its run ends (held after a Stop). */
+  queued: QueuedView[];
 };
+
+export type QueuedView = { id: string; content: string; attachments: number; createdAt: string };
+
+/** How a message went: straight in, into the running turn (Claude reads it at its next step), or queued for the run's end. */
+export type Delivery = 'sent' | 'steered' | 'queued';
 
 export type ChatMessage = {
   id: string;
@@ -278,7 +295,9 @@ export type ChatMessage = {
 
 export type ChatHistory = { messages: ChatMessage[]; total: number; hasMore: boolean; offset: number };
 
-export type AttachmentRecord = { path: string; name: string; mimeType: string; size: number };
+export type AttachmentRecord = { path: string; name: string; mimeType: string; size: number;
+  /** A picture's hub URL (`/api/chat-images/<id>`), so your message shows it right after sending. */
+  previewUrl?: string };
 
 // ── Board (M4) ──────────────────────────────────────────────────────────────
 
@@ -435,6 +454,8 @@ export type HubChange =
   | { type: 'session.event'; sessionId: string; event: ChatMessage };
 
 /** What a client may send on `WS /api/events`. */
-export type ClientFrame = { type: 'watch'; sessionIds: string[] };
+export type ClientFrame = { type: 'watch'; sessionIds: string[] }
+  /** A focused hub page says you're there (every 30 s): Telegram holds approval pings meanwhile. */
+  | { type: 'presence' };
 
 export type ApiError = { error: { code: string; message: string } };

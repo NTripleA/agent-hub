@@ -16,7 +16,7 @@ function inboxFor(db: ReturnType<typeof memoryDb>, approvalId: string) {
   return db.prepare('SELECT * FROM inbox_items WHERE approval_id = ?').get(approvalId) as Record<string, unknown>;
 }
 
-test('a live prompt in a hub session is recorded with a timeout counted from CloudCLI\'s own time, and pinged without the command', async () => {
+test('a live prompt in a hub session is recorded with a timeout counted from CloudCLI\'s own time, and pinged after 5 minutes without the command', async () => {
   const h = harness();
   addHubSession(h.db, { sessionId: 's1' });
   const askedAt = h.clock.now - 2 * MIN; // CloudCLI asked 2 minutes before we heard
@@ -27,7 +27,13 @@ test('a live prompt in a hub session is recorded with a timeout counted from Clo
   assert.equal(approval?.interruptible, 1);
   assert.equal(approval?.timeout_at, new Date(askedAt + 15 * MIN).toISOString());
   assert.equal(inboxFor(h.db, approval?.id as string).status, 'open');
-  assert.equal(h.notifier.pings.length, 1);
+  await h.service.sweep();
+  assert.equal(h.notifier.pings.length, 0, 'no ping in the first 5 minutes');
+  h.clock.advance(3 * MIN); // 5 minutes since CloudCLI asked
+  await h.service.sweep();
+  await h.service.sweep();
+  assert.equal(h.notifier.pings.length, 1, 'one ping, not one per sweep');
+  assert.match(h.notifier.pings[0]!.need, /waiting 5 min · pauses at 15 min/);
   assert.ok(!JSON.stringify(h.notifier.pings).includes('npm install'), 'Telegram must never see the command (D4)');
 });
 
@@ -168,6 +174,8 @@ test('chats the hub did not start are pinged but never interrupted (D9)', async 
   const [approval] = approvalRows(h.db);
   assert.equal(approval?.interruptible, 0);
   assert.equal(approval?.timeout_at, null);
+  h.clock.advance(5 * MIN);
+  await h.service.sweep();
   assert.equal(h.notifier.pings.length, 1);
   h.clock.advance(24 * 60 * MIN);
   await h.service.sweep();

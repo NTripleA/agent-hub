@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import type { Agent, AttachmentRecord, CatalogResponse, ChatMessage, ChatView, HandoffView, Selection } from '@contract';
+import type { Agent, AttachmentRecord, CatalogResponse, ChatMessage, ChatView, Delivery, HandoffView, Selection } from '@contract';
 import { api, ApiFailure, errorMessage } from '@/lib/api';
 import { AGENT_LABEL, selectionLabel, timeLabel } from '@/lib/chat';
 import { useHubRefresh, useSessionEvents } from '@/lib/events';
@@ -248,23 +248,33 @@ export function ThreadView({ sessionId, catalog, phone, listOpen, onToggleList, 
     : view.run.running && !view.run.canInterrupt ? 'This session is running in a terminal; answer it there.' : null;
 
   const send = async (content: string, attachments: AttachmentRecord[]): Promise<boolean> => {
-    const attempt = async (force: boolean) => api.send(target, { content, attachments, force, ...(view.thread ? {} : { selection }) });
+    // `queue`: if the agent turns out to be working, hub-helper puts this into Claude's turn or queues it for the run's
+    // end instead of refusing. It decides from CloudCLI's own run state, so a view that's a moment behind doesn't matter.
+    const attempt = async (force: boolean) => api.send(target, { content, attachments, force, queue: true, ...(view.thread ? {} : { selection }) });
+    let delivery: Delivery = 'sent';
     try {
-      await attempt(false);
+      delivery = (await attempt(false)).delivery;
     } catch (failure) {
       if (failure instanceof ApiFailure && failure.code === 'BACKGROUND_WORK') {
         if (!window.confirm(`${failure.message} Send anyway?`)) {
           return false;
         }
-        await attempt(true);
+        delivery = (await attempt(true)).delivery;
       } else {
         throw failure;
       }
     }
+    if (delivery === 'queued') {
+      refresh();
+      return true;
+    }
     stick.current = true;
+    const pictures = attachments.flatMap((file) => (file.previewUrl ? [file.previewUrl] : []));
+    const others = attachments.filter((file) => !file.previewUrl);
     const echo: ChatMessage = {
       id: `local-${Date.now()}`, sessionId: target, timestamp: new Date().toISOString(), kind: 'text', role: 'user', content,
-      ...(attachments.length ? { files: attachments.map((file) => ({ name: file.name, path: file.path })) } : {}),
+      ...(others.length ? { files: others.map((file) => ({ name: file.name, path: file.path })) } : {}),
+      ...(pictures.length ? { images: pictures } : {}),
     };
     setLive((current) => [...current, echo]);
     setView((current) => (current ? { ...current, run: { running: true, background: false, canInterrupt: true } } : current));
@@ -350,6 +360,25 @@ export function ThreadView({ sessionId, catalog, phone, listOpen, onToggleList, 
       <div className="thread-foot">
         {pendingHandoff ? <HandoffPanel handoff={pendingHandoff} onChanged={refresh} onSent={onOpenChat} /> : null}
         {notice ? <p className="form-error" role="alert">{notice}</p> : null}
+        {view.queued.length > 0 ? (
+          <div className="queued" role="region" aria-label="Queued messages">
+            <div className="queued-head">
+              <span>{view.run.running ? `Queued · sent together when ${AGENT_LABEL[view.agent]} finishes` : 'Not sent yet · held after Stop, or while an approval waits'}</span>
+              {view.run.running ? null : (
+                <button type="button" className="btn btn-primary btn-small" onClick={() => api.sendQueued(target).then(refresh, (error: unknown) => setNotice(errorMessage(error)))}>
+                  Send now
+                </button>
+              )}
+            </div>
+            {view.queued.map((message) => (
+              <div key={message.id} className="queued-row">
+                <span className="queued-text">{message.content}{message.attachments ? <span className="muted"> · {message.attachments} attached</span> : null}</span>
+                <button type="button" className="link-btn" aria-label={`Remove queued message: ${message.content.slice(0, 40)}`}
+                  onClick={() => api.cancelQueued(message.id).then(refresh, (error: unknown) => setNotice(errorMessage(error)))}>Remove</button>
+              </div>
+            ))}
+          </div>
+        ) : null}
         <Composer
           catalog={catalog}
           agent={view.agent}

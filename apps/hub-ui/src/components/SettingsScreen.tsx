@@ -8,11 +8,12 @@ import { useEffect, useState } from 'react';
 
 import Link from 'next/link';
 
-import type { AccountsResponse, BoardSummary, CatalogResponse, DotSettings, HealthResponse, SettingsResponse } from '@contract';
+import type { AccountsResponse, BoardSummary, CatalogResponse, DotSettings, HealthResponse, PermissionRuleView, SettingsResponse } from '@contract';
 import { api, errorMessage } from '@/lib/api';
 import { macSummary, macTone, useMacStatus } from '@/lib/mac';
 import { useHubRefresh } from '@/lib/events';
 import { ImportFolders } from './chats/ImportFolders';
+import { ruleLabel } from '@/lib/chat';
 
 export function SettingsScreen() {
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
@@ -213,11 +214,24 @@ export function SettingsScreen() {
                   <option value="minimal">Only what’s needed (no titles)</option>
                 </select>
               </div>
+              <div className="field-row">
+                <label htmlFor="tg-delay">Ping about an approval after</label>
+                <select id="tg-delay" className="input input-auto" value={settings.telegram.approvalDelayMinutes} disabled={busy !== null}
+                  onChange={(event) => void run('tg', async () => {
+                    setSettings(await api.updateSettings({ telegramApprovalDelayMinutes: Number(event.target.value) }));
+                    return null;
+                  })}>
+                  {[0, 1, 2, 5, 10, 15].map((value) => <option key={value} value={value}>{value === 0 ? 'right away' : `${value} min`}</option>)}
+                </select>
+              </div>
+              <span className="hint">Only if it’s still unanswered then, and not while you have the hub open in front of you.</span>
             </>
           ) : null}
           <span className="hint">Pings say what needs you and link here. They never include commands, paths or file contents.</span>
         </div>
       </section>
+
+      <RememberedPermissions />
 
       <DotSection settings={settings.dot} draft={dotDraft ?? settings.dot} setDraft={setDotDraft} boards={boards} catalog={catalog} busy={busy !== null}
         onSave={(patch) => void run('dot', async () => {
@@ -346,6 +360,47 @@ function DotSection({ settings, draft, setDraft, boards, catalog, busy, onSave, 
       <div className="buttons">
         <button type="button" className="btn btn-secondary" disabled={busy || !dirty} onClick={() => onSave(draft)}>Save Dot settings</button>
       </div>
+    </section>
+  );
+}
+
+/** Settings → Remembered permissions: what "Always allow" stored, and a way to forget each. */
+function RememberedPermissions() {
+  const [rules, setRules] = useState<PermissionRuleView[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    api.permissionRules(controller.signal).then((next) => setRules(next.rules), (failure: unknown) => {
+      if (!controller.signal.aborted) {
+        setError(errorMessage(failure));
+      }
+    });
+    return () => controller.abort();
+  }, [version]);
+  return (
+    <section className="section" aria-labelledby="remembered-title" id="remembered">
+      <h2 id="remembered-title">Remembered permissions</h2>
+      <span className="hint">
+        What “Always allow” remembered. The hub answers these prompts itself and tells Claude it may run them. Pushes, pull requests, uploads,
+        installs and changes outside a chat’s folder are never remembered.
+      </span>
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {rules && rules.length === 0 ? <p className="muted small">Nothing yet.</p> : null}
+      {rules && rules.length > 0 ? (
+        <div className="roots">
+          {rules.map((rule) => (
+            <div key={rule.id} className="root-row">
+              <span className="mono" title={rule.rule}>{ruleLabel(rule.rule)}</span>
+              <span className="muted small">{rule.scope === 'global' ? 'every chat' : rule.threadTitle ?? 'one chat'}</span>
+              <button type="button" className="btn btn-ghost btn-small"
+                onClick={() => api.forgetRule(rule.id).then(() => setVersion((value) => value + 1), (failure: unknown) => setError(errorMessage(failure)))}>
+                Forget
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
     </section>
   );
 }
