@@ -1368,3 +1368,37 @@ external display or a dummy plug) are always available.
 - **Checks:** a dry run on the Mac covered down, alert once, back, and quiet hours. On the Pi, the first run saw the hub up, and a test
   message from the Pi reached Telegram (HTTP 200).
 - **To remove it:** on the Pi, run `crontab -l | grep -v agent-hub-watchdog | crontab -`, then delete the two files.
+
+### Who can reach the hub (checked 2026-12-06)
+
+**Devices on the tailnet** (`tailscale status`): this Mac, the Pi (Linux) and the iPhone (which now reports its name as
+"localhost"). All three are owned by your login. None are tagged, none are shared in from another tailnet, and that login is the only
+user this node knows.
+
+**The only way in from another device** is `tailscale serve`: HTTPS on 443, tailnet only (funnel is off), proxied to
+`127.0.0.1:3100`.
+
+**hub-helper's checks:**
+- It binds `127.0.0.1` only; its config refuses any non-loopback `HUB_HOST`. A connection from anything but loopback gets 403.
+- A request that looks proxied (a non-loopback `Host`, or `X-Forwarded-*`, `Forwarded` or `Tailscale-*` headers) must carry
+  `Tailscale-User-Login` equal to `HUB_OWNER_TAILSCALE_LOGIN`. Serve sets that header from Tailscale's identity and replaces any
+  value the client sends. A tagged device gets no login header, so it's refused.
+- A direct request from this Mac to a loopback name counts as you at the desk.
+- `Origin` must be the hub's own, every state change needs `X-Hub: 1`, no CORS headers are ever sent, and `/mcp` needs the bearer
+  token.
+- So **your three devices can all use the hub fully,** the Pi included: it passes the owner check like the phone, though its
+  watchdog only needs `/api/health`.
+
+**CloudCLI** listens on `127.0.0.1:3001`.
+- Your `.env` sets `HOST=127.0.0.1`. Note that CloudCLI's own default is `0.0.0.0`, so if that line were lost, CloudCLI would listen on
+  every interface.
+
+**Probed from the Pi over Tailscale:** port 3001 (CloudCLI) and port 3100 (hub-helper) are unreachable; 443 through serve answers 200
+as the owner.
+
+**Other listeners on all interfaces:** Apple's AirPlay Receiver (5000 and 7000; 403 from the Pi), `rapportd` and Spotify. None are
+the hub's.
+
+**Known limit:** any program running as you on this Mac is trusted as "the desktop", including a command you let an agent run. It
+could use the hub's API, approvals included, with `X-Hub: 1`. Codex's sandbox has no network. Claude's shell commands always ask
+first, unless you allowed them yourself.
