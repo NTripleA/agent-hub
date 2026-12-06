@@ -1466,3 +1466,37 @@ A Dot reminder, "Merge CloudCLI upstream", comes up on the 6th of each month at 
    - check Settings → This Mac.
 8. **Clean up:** `git worktree remove --force ~/agent-hub-test/merge-check`, then delete the throwaway branch.
 9. **Back up:** push `hub` to the private backup. Push to the public fork only after a personal-details scan, and with your OK.
+
+### Plan usage failing gracefully (2026-12-06)
+
+The Claude reading uses the SDK's `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET`.
+
+**Before this change:**
+- An error already showed as "unavailable".
+- **A reader that never settled had no time limit in the service itself;** only the SDK reader had its own 30 s.
+- **The answer wasn't checked.** `utilization: "high"` would have shown as "ok" with a `NaN%` bar, and a `null` answer would have shown a
+  raw JavaScript error as the reason.
+
+**Now (`src/usage.ts`):**
+- **The answer is checked against the expected shape** (zod, extra fields allowed). Anything else shows as "unavailable", with the
+  reason "Claude answered in a shape Agent Hub doesn't recognise…", and logs a warning naming the fields involved.
+- **The service has its own time limit** of 35 s (`claudeTimeoutMs`).
+- **One reading at a time:** callers who ask while a reading is in progress share it, so a slow CLI starts once.
+- **Failures are cached for 5 minutes,** like successes, so a hanging CLI doesn't slow every visit to Usage.
+
+**Doesn't depend on it:**
+- **The Board's plan-limit pause** reads the worker's own error text (`PLAN_LIMIT` in `dispatcher.ts`).
+- **Dot's view and morning check** never read plan usage.
+- **The rest of Usage** (the Codex card, API keys, "where it went") is built separately.
+
+**Tests:**
+- **3 unit tests** (`m5.test.ts`):
+  - an error, including one with no message;
+  - a reader that never answers, including two callers sharing one reading;
+  - 8 bad shapes, plus one with extra fields that's accepted.
+- **3 phone browser tests** (`e2e/phone-usage.spec.ts`), one per failure:
+  - Usage shows "unavailable" with the reason, no bars, no `NaN`, and no sideways scrolling;
+  - a worker that hits its plan limit still parks its card in Needs you;
+  - Dot and the Inbox load with no errors.
+- **Results:** hub-helper 124/124; browser tests 36/36, three times.
+- **Live:** your real reading still passes the check.

@@ -22,6 +22,8 @@
  *   POST /__test/board/report {key, status, summary}  the card's worker calls report_result, then its turn ends
  *   POST /__test/board/orchestrator {tool, args}     the orchestrator calls one of its board tools
  *   GET  /__test/board/state                dispatches
+ *   POST /__test/board/fail   {key, error}   the card's worker fails with that error (a plan limit, say), and its turn ends
+ *   POST /__test/usage        {mode}         the Claude plan reading: ok | error | timeout | shape (an unexpected answer)
  *
  *   E2E_PORT=3199 HUB_UI_DIR=../../apps/hub-ui/out node --import tsx test/e2e-server.ts
  */
@@ -122,6 +124,23 @@ const events = new HubEvents();
 const ranges: string[] = [];
 let world: World;
 
+/** How the canned Claude plan reading behaves (POST /__test/usage); back to 'ok' on every reset. */
+let claudeMode: 'ok' | 'error' | 'timeout' | 'shape' = 'ok';
+const cannedClaudeUsage = async (): Promise<unknown> => {
+  switch (claudeMode) {
+    case 'error':
+      throw new Error('the Claude CLI exited with code 1');
+    case 'timeout':
+      return new Promise(() => undefined);
+    case 'shape':
+      return { subscription_type: 'pro', rate_limits_available: true, rate_limits: { five_hour: { utilization: 'high', resets_at: null } } };
+    default:
+      return { subscription_type: 'pro', rate_limits_available: true, rate_limits: {
+        five_hour: { utilization: 62, resets_at: new Date(Date.now() + 2.2 * 3_600_000).toISOString() },
+        seven_day: { utilization: 84, resets_at: new Date(Date.now() + 4 * 86_400_000).toISOString() } } };
+  }
+};
+
 function build(): World {
   const db = openDb(':memory:');
   const channel = new FakeChannel();
@@ -163,9 +182,7 @@ function build(): World {
   (mcp as unknown as { deps: { dot: DotService } }).deps.dot = dot;
   // Plan usage is canned: tests never start the Claude SDK or read ~/.codex.
   const usage = new UsageService({ db, log: silentLog, codexFile: () => null, transcripts: { claude: () => null, codex: () => null },
-    claudeUsage: async () => ({ subscription_type: 'pro', rate_limits_available: true, rate_limits: {
-      five_hour: { utilization: 62, resets_at: new Date(Date.now() + 2.2 * 3_600_000).toISOString() },
-      seven_day: { utilization: 84, resets_at: new Date(Date.now() + 4 * 86_400_000).toISOString() } } }) });
+    claudeUsage: cannedClaudeUsage, claudeTimeoutMs: 400 });
   dispatcher = new Dispatcher({ db, boards, threads, channel, live, rest: cloud, events, notifier, log: silentLog });
   dispatcher.start();
   const handoffs = new HandoffService({
@@ -261,6 +278,7 @@ app.addHook('onRequest', async (request) => {
 const body = <T extends z.ZodType>(schema: T, value: unknown): z.infer<T> => schema.parse(value ?? {});
 
 app.post('/__test/reset', async () => {
+  claudeMode = 'ok';
   world.service.stop();
   world.dispatcher.stop();
   world = build();
@@ -380,6 +398,27 @@ app.get('/__test/chat/state', async () => ({
   plain,
   loose,
 }));
+
+app.post('/__test/usage', async (request) => {
+  ({ mode: claudeMode } = body(z.object({ mode: z.enum(['ok', 'error', 'timeout', 'shape']) }), request.body));
+  return { ok: true };
+});
+
+app.post('/__test/board/fail', async (request) => {
+  const { key, error } = body(z.object({ key: z.string(), error: z.string() }), request.body);
+  const worker = world.db.prepare(`SELECT s.cloudcli_session_id FROM cards c JOIN dispatches d ON d.card_id = c.id
+      JOIN thread_sessions s ON s.id = d.thread_session_id WHERE c.key = ? ORDER BY d.claimed_at DESC, d.rowid DESC LIMIT 1`).get(key) as
+    { cloudcli_session_id: string } | undefined;
+  if (!worker) {
+    throw new Error(`no worker on ${key}`);
+  }
+  chatSeq += 1;
+  emitChat({ kind: 'error', sessionId: worker.cloudcli_session_id, seq: chatSeq, timestamp: new Date().toISOString(), error });
+  chatSeq += 1;
+  emitChat({ kind: 'complete', sessionId: worker.cloudcli_session_id, seq: chatSeq, timestamp: new Date().toISOString(), success: false });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return { ok: true };
+});
 
 app.post('/__test/board/report', async (request) => {
   const { key, status, summary } = body(z.object({ key: z.string(), status: z.enum(['done', 'blocked', 'needs_review']), summary: z.string() }), request.body);

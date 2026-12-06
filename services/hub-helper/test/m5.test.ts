@@ -348,3 +348,81 @@ test('reminders: monthly comes back the same day next month, at the same local t
   assert.deepEqual([next.getMonth(), next.getDate(), next.getHours()], [3, 15, 11], 'the 15th, same local time across the DST change');
   assert.deepEqual([due()['Merge CloudCLI upstream']!.getMonth(), due()['Merge CloudCLI upstream']!.getDate()], [2, 28]);
 });
+
+// ── Plan usage failing (hardening task 6) ───────────────────────────────────
+
+const goodReading = { subscription_type: 'pro', rate_limits_available: true, rate_limits: {
+  five_hour: { utilization: 48, resets_at: '2026-12-05T13:30:00Z' }, seven_day: { utilization: 7, resets_at: '2026-12-11T21:00:00Z' } } };
+
+/** What Usage, the Dot view and the HTTP route give back while the Claude reading fails with `reader`. */
+async function withClaudeReader(reader: () => Promise<unknown>, claudeTimeoutMs = 2000) {
+  const w = world();
+  const usage = new UsageService({ db: w.db, log: silentLog, clock: w.clock.read, codexFile: () => null, claudeUsage: reader, claudeTimeoutMs,
+    transcripts: { claude: () => null, codex: () => null } });
+  const app = await createHttpServer({
+    config: { allowedOrigins: [ORIGIN], ownerTailscaleLogin: null, mcpToken: 'm'.repeat(40) },
+    db: w.db, approvals: w.service, threads: w.threads, mcp: w.mcp, events: w.events, log: silentLog, health: () => ({ ok: true }), maxApprovalTimeoutMinutes: 90,
+    dot: w.dot, usage, boards: w.boards, chats: w.chats,
+  });
+  const started = Date.now();
+  const response = await app.inject({ method: 'GET', url: '/api/usage?period=week' });
+  const tookMs = Date.now() - started;
+  const dot = await app.inject({ method: 'GET', url: '/api/dot' });
+  await app.close();
+  return { status: response.statusCode, body: response.json() as UsageResponse, raw: response.body, tookMs, dotStatus: dot.statusCode, usage };
+}
+
+function assertOnlyClaudeUnavailable(result: Awaited<ReturnType<typeof withClaudeReader>>, reason: RegExp) {
+  assert.equal(result.status, 200, 'Usage still answers');
+  const claude = result.body.plans.find((plan) => plan.source === 'claude_plan')!;
+  assert.deepEqual([claude.status, claude.windows, claude.asOf], ['unavailable', [], null]);
+  assert.match(claude.reason ?? '', reason);
+  assert.equal(result.body.plans.find((plan) => plan.source === 'codex_plan')?.label, 'ChatGPT plan (Codex)', 'the Codex card is still there');
+  assert.ok(Array.isArray(result.body.rows) && result.body.apiSpend.status === 'not_connected', 'where it went and API keys still render');
+  assert.doesNotMatch(result.raw, /NaN|Infinity/, 'no broken numbers reach the page');
+  assert.equal(result.dotStatus, 200, 'the Dot view (and its summary inputs) do not depend on plan usage');
+}
+
+test('Claude usage read fails with an error: Usage shows "unavailable" with the reason, everything else still answers', async () => {
+  const result = await withClaudeReader(async () => { throw new Error('the Claude CLI exited with code 1'); });
+  assertOnlyClaudeUnavailable(result, /exited with code 1/);
+  const silent = await withClaudeReader(async () => { throw new Error(''); });
+  assertOnlyClaudeUnavailable(silent, /failed without saying why/);
+});
+
+test('Claude usage read never answers: "unavailable" after the time limit, and simultaneous callers share one reading', async () => {
+  let calls = 0;
+  const result = await withClaudeReader(() => { calls += 1; return new Promise<never>(() => undefined); }, 300);
+  assertOnlyClaudeUnavailable(result, /didn't answer within 300 ms/);
+  assert.ok(result.tookMs < 2000, `answered in ${result.tookMs} ms`);
+  assert.equal(calls, 1);
+
+  // Two pages asking at once (forced refreshes) start one reading, not two.
+  let slowCalls = 0;
+  const h = harness();
+  const usage = new UsageService({ db: h.db, log: silentLog, codexFile: () => null, claudeTimeoutMs: 300,
+    claudeUsage: () => { slowCalls += 1; return new Promise((resolve) => setTimeout(() => resolve(goodReading), 50)); } });
+  const [a, b] = await Promise.all([usage.claudePlan(true), usage.claudePlan(true)]);
+  assert.deepEqual([a.status, b.status, slowCalls], ['ok', 'ok', 1]);
+});
+
+test('Claude usage read answers in an unexpected shape: "unavailable", never a broken bar', async () => {
+  const shapes: unknown[] = [
+    null,
+    'usage: 48%',
+    {},
+    { ...goodReading, rate_limits_available: 'yes' },
+    { ...goodReading, rate_limits: { five_hour: { utilization: 'high', resets_at: null } } },
+    { ...goodReading, rate_limits: { five_hour: { utilization: Number.NaN, resets_at: null } } },
+    { ...goodReading, rate_limits: { seven_day: { utilization: 7, resets_at: 1765400000 } } },
+    { ...goodReading, rate_limits: [48, 7] },
+  ];
+  for (const shape of shapes) {
+    const result = await withClaudeReader(async () => shape);
+    assertOnlyClaudeUnavailable(result, /shape Agent Hub doesn.t recognise/);
+  }
+  // Extra or missing optional fields are fine: a new field doesn't break it, and a missing window is just not shown.
+  const extra = await withClaudeReader(async () => ({ ...goodReading, extra_usage: { enabled: true }, rate_limits: { ...goodReading.rate_limits, seven_day: null, opus: {} } }));
+  const claude = extra.body.plans.find((plan) => plan.source === 'claude_plan')!;
+  assert.deepEqual([claude.status, claude.windows.map((window) => window.label)], ['ok', ['Current session']]);
+});

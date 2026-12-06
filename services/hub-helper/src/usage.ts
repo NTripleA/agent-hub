@@ -16,12 +16,15 @@ import os from 'node:os';
 import path from 'node:path';
 
 import Database from 'better-sqlite3';
+import { z } from 'zod';
 
 import type { Agent, PlanUsage, PlanWindow, UsageResponse, UsageRow } from './contract.js';
 import { iso, newId, type Clock, type Db } from './db.js';
 import type { Logger } from './log.js';
 
 const CLAUDE_CACHE_MS = 5 * 60_000;
+/** Longer than the SDK reader's own 30 s, so its clearer message usually wins; this one catches a reader that never settles. */
+const CLAUDE_TIMEOUT_MS = 35_000;
 const STALE_MS = 6 * 3_600_000;
 
 type ClaudeUsage = {
@@ -30,11 +33,22 @@ type ClaudeUsage = {
   rate_limits: { five_hour?: { utilization: number | null; resets_at: string | null } | null; seven_day?: { utilization: number | null; resets_at: string | null } | null } | null;
 };
 
-/** Reads Claude plan usage. Injectable so tests never start the SDK. */
-export type ClaudeUsageReader = () => Promise<ClaudeUsage>;
+/**
+ * What the experimental call is expected to answer. It's checked rather than trusted: the call may change without notice, and a
+ * reading in another shape shows as "unavailable" instead of as a broken bar. Extra fields are fine.
+ */
+const window = z.looseObject({ utilization: z.number().finite().min(0).max(1000).nullable(), resets_at: z.string().nullable() }).nullable().optional();
+const claudeUsageShape = z.looseObject({
+  subscription_type: z.string().nullable().optional().transform((value) => value ?? null),
+  rate_limits_available: z.boolean(),
+  rate_limits: z.looseObject({ five_hour: window, seven_day: window }).nullable().optional().transform((value) => value ?? null),
+});
+
+/** Reads Claude plan usage. Injectable so tests never start the SDK. Its answer is `unknown` until checked. */
+export type ClaudeUsageReader = () => Promise<unknown>;
 
 /** The real reader: the SDK CloudCLI already installed in this repo, with a query that never sends a turn. */
-export const sdkClaudeUsage: ClaudeUsageReader = async () => {
+export const sdkClaudeUsage: ClaudeUsageReader = async (): Promise<ClaudeUsage> => {
   const sdk = await import('@anthropic-ai/claude-agent-sdk') as unknown as { query: (input: unknown) => {
     usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?: (options: { skipBehaviors: boolean }) => Promise<ClaudeUsage>;
     close: () => void;
@@ -291,11 +305,17 @@ export function cloudcliTranscripts(dbPath: string, local: TranscriptFinder = lo
   };
 }
 
-export type UsageDeps = { db: Db; log: Logger; claudeUsage?: ClaudeUsageReader; codexFile?: () => string | null; transcripts?: TranscriptFinder; clock?: Clock };
+export type UsageDeps = {
+  db: Db; log: Logger; claudeUsage?: ClaudeUsageReader; codexFile?: () => string | null; transcripts?: TranscriptFinder; clock?: Clock;
+  /** How long a Claude reading may take before it counts as unavailable (default 35 s). */
+  claudeTimeoutMs?: number;
+};
 
 export class UsageService {
   private readonly clock: Clock;
   private claudeCache: { at: number; value: PlanUsage } | null = null;
+  /** A reading in progress, shared by everyone who asks meanwhile (the Usage page, a refresh), so a slow CLI starts once. */
+  private claudeReading: Promise<PlanUsage> | null = null;
   private readonly dayCache = new Map<string, { mtime: number; days: DayTokens }>();
 
   constructor(private readonly deps: UsageDeps) {
@@ -306,23 +326,47 @@ export class UsageService {
     if (!force && this.claudeCache && this.clock() - this.claudeCache.at < CLAUDE_CACHE_MS) {
       return this.claudeCache.value;
     }
+    this.claudeReading ??= this.readClaudePlan().finally(() => {
+      this.claudeReading = null;
+    });
+    return this.claudeReading;
+  }
+
+  /**
+   * One reading. Never throws: an error, no answer in time, or an answer in an unexpected shape all come back as "unavailable" with
+   * the reason, so Usage shows that and nothing else depends on it (the Board spots plan limits from the worker's own error).
+   */
+  private async readClaudePlan(): Promise<PlanUsage> {
     const base = { source: 'claude_plan' as const, label: 'Claude plan' };
+    const unavailable = (reason: string, plan: string | null = null): PlanUsage => ({ ...base, status: 'unavailable', plan, asOf: null, windows: [], reason });
+    const limitMs = this.deps.claudeTimeoutMs ?? CLAUDE_TIMEOUT_MS;
     let value: PlanUsage;
+    let timer: NodeJS.Timeout | undefined;
     try {
-      const usage = await (this.deps.claudeUsage ?? sdkClaudeUsage)();
-      if (!usage.rate_limits_available || !usage.rate_limits) {
-        value = { ...base, status: 'unavailable', plan: usage.subscription_type, asOf: iso(this.clock()), windows: [],
-          reason: 'This login has no plan limits to show (an API key, or a login without the usage scope).' };
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`the Claude CLI didn't answer within ${limitMs >= 1000 ? `${Math.round(limitMs / 1000)} s` : `${limitMs} ms`}`)), limitMs);
+      });
+      const answer = await Promise.race([(this.deps.claudeUsage ?? sdkClaudeUsage)(), timeout]);
+      const parsed = claudeUsageShape.safeParse(answer);
+      if (!parsed.success) {
+        this.deps.log.warn('Claude plan usage came back in an unexpected shape',
+          { issues: parsed.error.issues.slice(0, 3).map((issue) => `${issue.path.join('.')}: ${issue.message}`) });
+        value = unavailable('Claude answered in a shape Agent Hub doesn\'t recognise. The usage call is experimental, so a Claude update may have changed it.');
+      } else if (!parsed.data.rate_limits_available || !parsed.data.rate_limits) {
+        value = unavailable('This login has no plan limits to show (an API key, or a login without the usage scope).', parsed.data.subscription_type);
       } else {
-        const window = (label: string, entry: { utilization: number | null; resets_at: string | null } | null | undefined): PlanWindow[] =>
+        const usage = parsed.data;
+        const toWindows = (label: string, entry: { utilization: number | null; resets_at: string | null } | null | undefined): PlanWindow[] =>
           entry ? [{ label, percent: entry.utilization, resetsAt: entry.resets_at }] : [];
         value = {
           ...base, status: 'ok', plan: usage.subscription_type, asOf: iso(this.clock()),
-          windows: [...window('Current session', usage.rate_limits.five_hour), ...window('This week', usage.rate_limits.seven_day)], reason: null,
+          windows: [...toWindows('Current session', usage.rate_limits!.five_hour), ...toWindows('This week', usage.rate_limits!.seven_day)], reason: null,
         };
       }
     } catch (error) {
-      value = { ...base, status: 'unavailable', plan: null, asOf: null, windows: [], reason: (error as Error).message };
+      value = unavailable(error instanceof Error && error.message ? error.message : 'the Claude CLI failed without saying why');
+    } finally {
+      clearTimeout(timer);
     }
     this.claudeCache = { at: this.clock(), value };
     this.snapshot('claude_plan', value);
