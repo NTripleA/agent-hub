@@ -309,3 +309,22 @@ test('Codex: arbitrary shell is refused at request time and never reaches the in
   assert.equal(approvalRows(h.db).length, 0);
   assert.equal(h.service.openCount(), 0);
 });
+
+test('a prompt answered elsewhere while the hub was still filing it leaves no Inbox item; a stuck one is settled by the sweep', async () => {
+  const h = harness();
+  addHubSession(h.db, { sessionId: 's1' });
+  // CloudCLI says it was answered while the hub is still looking up the chat's title.
+  const filing = h.emit(prompt('s1', 'r1', npmInstall, h.clock.now));
+  await h.emit({ kind: 'permission_resolved', sessionId: 's1', requestId: 'r1' });
+  await filing;
+  const [approval] = approvalRows(h.db);
+  assert.equal(approval?.status, 'done');
+  assert.equal(inboxFor(h.db, approval?.id as string), undefined, 'no Inbox item for a prompt that was already answered');
+
+  // One left open by an older version: the next sweep resolves it.
+  h.db.prepare(`INSERT INTO inbox_items (id, kind, category, approval_id, cloudcli_session_id, title, steps_json, status, created_at)
+                VALUES ('stuck', 'approval', 'code', ?, 's1', 'Stuck', '[]', 'open', ?)`).run(approval?.id, new Date(h.clock.now).toISOString());
+  await h.service.sweep();
+  assert.equal(inboxFor(h.db, approval?.id as string).status, 'resolved');
+  assert.equal(inboxFor(h.db, approval?.id as string).resolution, 'superseded');
+});

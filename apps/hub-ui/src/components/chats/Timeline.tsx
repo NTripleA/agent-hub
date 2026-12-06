@@ -7,7 +7,7 @@
  * of the thread are merged in time order.
  */
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { Agent, ChatApprovalMarker, ChatMessage, ChatView, HandoffView } from '@contract';
 import { api, errorMessage } from '@/lib/api';
@@ -115,6 +115,7 @@ export function AgentGlyph({ agent }: { agent: Agent }) {
 }
 
 function UserMessage({ message }: { message: ChatMessage }) {
+  const [open, setOpen] = useState<string | null>(null);
   const content = message.content ?? '';
   if (content.startsWith(HANDOFF_MARK)) {
     return (
@@ -130,15 +131,38 @@ function UserMessage({ message }: { message: ChatMessage }) {
       {message.images?.length ? (
         <div className="bubble-images">
           {message.images.map((url, index) => (
-            <a key={url} href={url} target="_blank" rel="noreferrer noopener" aria-label={`Open picture ${index + 1} full size`}>
+            <button key={url} type="button" aria-label={`Open picture ${index + 1} full size`} onClick={() => setOpen(url)}>
               <img src={url} alt={`Picture ${index + 1} sent with this message`} loading="lazy" />
-            </a>
+            </button>
           ))}
         </div>
       ) : null}
+      {open ? <Lightbox url={open} onClose={() => setOpen(null)} /> : null}
       {message.files?.length ? (
         <div className="bubble-files">{message.files.map((file, index) => <span key={index} className="pill">{file.name ?? file.path?.split('/').at(-1) ?? 'file'}</span>)}</div>
       ) : null}
+    </div>
+  );
+}
+
+/** A picture from a message, full size in the page. Tap anywhere or press Escape to close. */
+function Lightbox({ url, onClose }: { url: string; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div className="lightbox" role="dialog" aria-modal="true" aria-label="Picture" onClick={onClose}>
+      <img src={url} alt="Picture sent with this message, full size" />
+      <div className="lightbox-bar" onClick={(event) => event.stopPropagation()}>
+        <button type="button" className="btn btn-secondary btn-small" onClick={onClose} autoFocus>Close</button>
+        <a className="btn btn-ghost btn-small" href={url} download>Save</a>
+      </div>
     </div>
   );
 }

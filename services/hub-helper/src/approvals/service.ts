@@ -288,6 +288,10 @@ export class ApprovalService {
         JSON.stringify(prompt.input ?? null), hash, summary, interruptible, iso(prompt.receivedAt), timeoutAt, iso(this.clock()));
     const approval = this.mustGet(id);
     const title = await this.titleFor(prompt.sessionId, cardId);
+    // Answered elsewhere while the title was looked up (seen live after a restart replayed a prompt): no Inbox item.
+    if (this.mustGet(id).status !== 'live') {
+      return;
+    }
     this.createInboxItem(approval, `${AGENT_NAME[agent]} asks: ${summary}`, title);
     this.schedule(approval);
     this.publish(approval);
@@ -365,10 +369,23 @@ export class ApprovalService {
     }
   }
 
+  /** Inbox items still open for an approval that's already over (answered elsewhere, expired): resolved, so none stays stuck. */
+  private settleFinishedItems(): void {
+    const finished = this.deps.db.prepare(`SELECT a.id, a.status, a.decision, a.decided_via FROM approvals a JOIN inbox_items i ON i.approval_id = a.id
+        WHERE i.status IN ('open', 'snoozed') AND a.status IN ('done', 'rejected', 'expired', 'cancelled')`).all() as
+      Array<{ id: string; status: string; decision: string | null; decided_via: string | null }>;
+    for (const approval of finished) {
+      const resolution = approval.status === 'rejected' ? 'sent_back'
+        : approval.status === 'done' && approval.decided_via !== 'cloudcli' && approval.decision !== 'deny' ? 'approved' : 'superseded';
+      this.resolveInbox(approval.id, resolution, null);
+    }
+  }
+
   /** Interrupts overdue prompts, settles stuck interrupts, reopens snoozed items, retries pending deliveries. */
   async sweep(): Promise<void> {
     const now = this.clock();
     await this.pingOverdue(now);
+    this.settleFinishedItems();
     for (const approval of this.all("SELECT * FROM approvals WHERE status = 'live' AND interruptible = 1 AND timeout_at <= ?", iso(now))) {
       this.interrupt(approval);
     }

@@ -90,7 +90,14 @@ test('a picture in history shows in your message; tables and your own Markdown r
   const picture = thread.getByRole('img', { name: 'Picture 1 sent with this message' });
   await expect(picture).toBeVisible();
   await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(4);
-  await expect(thread.getByRole('link', { name: 'Open picture 1 full size' })).toHaveAttribute('href', /^\/api\/chat-images\/[0-9a-f]{32}\.png$/);
+  await expect(picture).toHaveAttribute('src', /^\/api\/chat-images\/[0-9a-f]{32}\.png$/);
+  // Opens in the page, not a new window; Escape closes it.
+  await thread.getByRole('button', { name: 'Open picture 1 full size' }).click();
+  const viewer = page.getByRole('dialog', { name: 'Picture' });
+  await expect(viewer.getByRole('img')).toBeVisible();
+  expect(page.context().pages()).toHaveLength(1);
+  await page.keyboard.press('Escape');
+  await expect(viewer).toBeHidden();
   const table = thread.locator('.md table');
   await expect(table.locator('th')).toHaveText(['Style', 'Contrast']);
   await expect(table.locator('tbody tr')).toHaveCount(2);

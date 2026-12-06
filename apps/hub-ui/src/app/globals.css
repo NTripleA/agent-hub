@@ -345,8 +345,17 @@ select.input { min-height: 38px; }
 .md th { background: var(--surface-2); font-weight: 600; }
 .bubble .md { gap: 6px; }
 .bubble-images { display: flex; flex-wrap: wrap; gap: 8px; }
-.bubble-images a { display: block; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
-.bubble-images img { display: block; min-width: 64px; min-height: 64px; max-width: min(260px, 100%); max-height: 220px; object-fit: contain; background: var(--inset); }
+/* Plain pixel caps: Safari ignores a min(…, 100%) cap here (a percentage of a box sized by the picture), and the box grew. */
+.bubble-images button { display: block; padding: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: none; max-width: 100%; cursor: zoom-in; }
+.bubble-images img { display: block; width: auto; height: auto; max-width: 320px; max-height: 240px; }
+@media (max-width: 899px) { .bubble-images img { max-width: 220px; max-height: 200px; } }
+/* A picture opened from a message: in the page, over everything; tap or Escape closes it. */
+.lightbox {
+  position: fixed; inset: 0; z-index: 100; background: rgba(5, 6, 8, 0.92); display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 12px; padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom)); cursor: zoom-out;
+}
+.lightbox img { max-width: 100%; max-height: calc(100% - 56px); object-fit: contain; border-radius: 6px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6); }
+.lightbox-bar { display: flex; gap: 10px; }
 .thinking, .hub-note { font-size: 13px; color: var(--muted); }
 .thinking summary, .hub-note summary { cursor: pointer; width: fit-content; }
 .thinking .body-text, .hub-note .body-text { margin-top: 8px; font-size: 13px; padding-left: 12px; border-left: 2px solid var(--border); }
