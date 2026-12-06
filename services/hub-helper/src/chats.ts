@@ -18,7 +18,7 @@ import type {
 import type { SessionChannel } from './cloudcli/socket.js';
 import type {
   Agent, AttachmentRecord, CatalogAgent, CatalogResponse, ChatApprovalMarker, ChatFolder, ChatHistory, ChatListItem, ChatListResponse,
-  ChatMessage, ChatView, Delivery, FolderKind, HiddenChat, PermissionModeOption, QueuedView, ScheduledView, Selection,
+  ChatMessage, ChatSort, ChatView, Delivery, FolderKind, HiddenChat, PermissionModeOption, QueuedView, ScheduledView, Selection,
 } from './contract.js';
 import { getSetting, iso, newId, setSetting, type Clock, type Db } from './db.js';
 import type { ChatImages } from './chat-images.js';
@@ -32,6 +32,10 @@ import { defaultMode, sessionPreamble, UNGATED_MODES, type StartThreadInput, typ
 export const CHAT_IMPORT_ROOTS_KEY = 'chats.import_roots';
 /** What the hub hid, keyed by the session the list showed: its title and every session it covered (a thread has several). */
 export const HIDDEN_CHATS_KEY = 'chats.hidden';
+/** Folders pinned to the top of Chats: real paths, or `loose` for "No folder". Shared by every device. */
+export const PINNED_FOLDERS_KEY = 'chats.pinned_folders';
+export const CHAT_SORT_KEY = 'chats.sort';
+const LOOSE_KEY = 'loose';
 
 type HiddenRecord = { title: string; agent: Agent; folder: string | null; hiddenAt: string; sessions: string[] };
 
@@ -242,7 +246,7 @@ export class ChatService {
       if (!group) {
         const exists = !loose && fs.existsSync(item.folder!);
         const kind: FolderKind = loose ? 'loose' : exists && fs.existsSync(path.join(item.folder!, '.git')) ? 'repo' : 'folder';
-        group = { folder: loose ? null : item.folder, name: loose ? 'No folder' : path.basename(item.folder!), kind, missing: !loose && !exists, chats: [], latest: '' };
+        group = { folder: loose ? null : item.folder, name: loose ? 'No folder' : path.basename(item.folder!), kind, missing: !loose && !exists, pinned: false, chats: [], latest: '' };
         groups.set(key, group);
       }
       const { folder: _folder, fromHub: _fromHub, ...chat } = item;
@@ -251,10 +255,44 @@ export class ChatService {
         group.latest = chat.lastActivity;
       }
     }
+    // Pinned first; then newest activity (No folder included), or by name.
+    const pinned = new Set(this.pinnedFolders());
+    const sort = this.sort();
+    const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
     const folders = [...groups.values()]
-      .sort((a, b) => (a.kind === 'loose' ? 1 : 0) - (b.kind === 'loose' ? 1 : 0) || b.latest.localeCompare(a.latest))
-      .map(({ latest: _latest, ...group }) => ({ ...group, chats: group.chats.sort((a, b) => b.lastActivity.localeCompare(a.lastActivity)) }));
-    return { folders, importRoots: roots, hiddenCount: Object.keys(hidden).length };
+      .map((group) => ({ ...group, pinned: pinned.has(group.folder ?? LOOSE_KEY) }))
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (sort === 'az' ? byName(a.name, b.name) : b.latest.localeCompare(a.latest)))
+      .map(({ latest: _latest, ...group }) => ({
+        ...group,
+        chats: group.chats.sort((a, b) => (sort === 'az' ? byName(a.title, b.title) : 0) || b.lastActivity.localeCompare(a.lastActivity)),
+      }));
+    return { folders, importRoots: roots, hiddenCount: Object.keys(hidden).length, sort };
+  }
+
+  pinnedFolders(): string[] {
+    return getSetting<string[]>(this.deps.db, PINNED_FOLDERS_KEY, []);
+  }
+
+  sort(): ChatSort {
+    return getSetting<ChatSort>(this.deps.db, CHAT_SORT_KEY, 'recent');
+  }
+
+  /** Pins a folder to the top of Chats (null is "No folder"), or unpins it. */
+  pin(folder: string | null, pinned: boolean): { pinned: string[] } {
+    const key = folder ?? LOOSE_KEY;
+    const next = this.pinnedFolders().filter((entry) => entry !== key);
+    if (pinned) {
+      next.push(key);
+    }
+    setSetting(this.deps.db, PINNED_FOLDERS_KEY, next, this.clock());
+    this.deps.events.publish({ type: 'chats.changed' });
+    return { pinned: next };
+  }
+
+  setSort(sort: ChatSort): { sort: ChatSort } {
+    setSetting(this.deps.db, CHAT_SORT_KEY, sort, this.clock());
+    this.deps.events.publish({ type: 'chats.changed' });
+    return { sort };
   }
 
   // ── Hide, bring back, delete ─────────────────────────────────────────────

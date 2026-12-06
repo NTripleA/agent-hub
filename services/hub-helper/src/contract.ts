@@ -157,10 +157,15 @@ export type ChatFolder = {
   name: string;
   kind: FolderKind;
   missing: boolean;
+  /** Pinned folders stay on top. */
+  pinned: boolean;
   chats: ChatListItem[];
 };
 
-export type ChatListResponse = { folders: ChatFolder[]; importRoots: string[]; hiddenCount: number };
+/** How Chats orders folders (and the chats in them): newest activity first, or by name. Pinned folders lead either way. */
+export type ChatSort = 'recent' | 'az';
+
+export type ChatListResponse = { folders: ChatFolder[]; importRoots: string[]; hiddenCount: number; sort: ChatSort };
 
 /** A chat hidden from the list (archived in CloudCLI): it can come back, or be deleted. */
 export type HiddenChat = { sessionId: string; title: string; agent: Agent; folder: string | null; folderName: string; hiddenAt: string | null };

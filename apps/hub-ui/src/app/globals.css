@@ -680,3 +680,20 @@ a.dw-row:hover { border-color: var(--border-strong); }
 .queued-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--text-2); }
 .queued-row .queued-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em; overflow: hidden; }
 .mode-warn { color: var(--warn); }
+
+/* Chats: sort and filter (ChatsScreen.tsx SortFilter), pinned folders. */
+.tools-btn { position: relative; flex: none; }
+.tools-btn.on { color: var(--accent); border-color: var(--info-border); }
+.tools-count {
+  position: absolute; top: -5px; right: -5px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent);
+  color: var(--accent-ink); font-size: 10px; font-weight: 600; line-height: 16px; text-align: center;
+}
+.sort-filter { display: flex; flex-direction: column; gap: 10px; background: var(--inset); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.sf-row { display: flex; flex-direction: column; gap: 6px; }
+.sf-row .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.sort-filter .chip { font-size: 12px; min-height: 30px; }
+.sf-foot { display: flex; flex-direction: column; gap: 6px; }
+.sf-foot .hint { margin: 0; }
+.sf-foot .buttons { display: flex; gap: 14px; justify-content: flex-end; }
+.filters-on { padding: 0 8px; }
+.pin-mark { color: var(--accent); margin-right: 5px; vertical-align: -1px; }

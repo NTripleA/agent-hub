@@ -75,14 +75,31 @@ test('the chat list groups sessions by folder, tags repos and loose chats, and s
 
   const list = await w.chats.list();
   assert.deepEqual(list.folders.map((folder) => [folder.name, folder.kind, folder.chats.map((chat) => chat.title)]), [
+    // The hub thread was just touched, so its folder is newest. No folder sorts by its newest chat like any other
+    // (it used to go last): ahead of the plain folder here.
     [path.basename(repo), 'repo', ['Fix the build (hub)', 'Write tests']],
-    [path.basename(plain), 'folder', ['Thumbnails']],
     ['No folder', 'loose', ['Loose question', 'Hub loose']],
+    [path.basename(plain), 'folder', ['Thumbnails']],
   ]);
   const hub = list.folders[0]!.chats[0]!;
   assert.equal(hub.threadId, threadId);
   assert.equal(hub.needsYou, 1);
   assert.equal(list.folders[0]!.chats[1]!.running, true);
+
+  // Pinned folders lead; A–Z orders folders and their chats by name.
+  w.chats.pin(plain, true);
+  assert.deepEqual((await w.chats.list()).folders.map((folder) => [folder.name, folder.pinned]),
+    [[path.basename(plain), true], [path.basename(repo), false], ['No folder', false]]);
+  w.chats.setSort('az');
+  const az = await w.chats.list();
+  assert.equal(az.sort, 'az');
+  assert.deepEqual(az.folders.map((folder) => folder.name), [path.basename(plain), ...[path.basename(repo), 'No folder'].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }))]);
+  assert.deepEqual(az.folders.find((folder) => folder.kind === 'loose')!.chats.map((chat) => chat.title), ['Hub loose', 'Loose question']);
+  w.chats.pin(plain, false);
+  w.chats.pin(null, true);
+  assert.equal((await w.chats.list()).folders[0]!.name, 'No folder');
+  w.chats.pin(null, false);
+  w.chats.setSort('recent');
 
   // A hub chat archived in CloudCLI (gone from its list) is hidden, unless it's brand new.
   const archived = addHubSession(w.db, { sessionId: 'gone-1', folder: plain });

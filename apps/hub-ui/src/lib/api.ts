@@ -5,7 +5,7 @@
  */
 import type {
   AccountsResponse, Agent, ApiError, AttachmentRecord, DotSettings, DotView, ReminderView, Repeat, UsageResponse, BoardDetail, BoardResponse, BoardSummary, CardColumn, CardEvent, CardView, CatalogResponse, ChatHistory,
-  ChatListResponse, ChatView, Delivery, HandoffView, HiddenChat, PermissionRuleView, RememberScope, HealthResponse, InboxCategory, InboxDetail, InboxListResponse, Peaks, RoleConfig, ScheduledView, Selection,
+  ChatListResponse, ChatSort, ChatView, Delivery, HandoffView, HiddenChat, PermissionRuleView, RememberScope, HealthResponse, InboxCategory, InboxDetail, InboxListResponse, Peaks, RoleConfig, ScheduledView, Selection,
   SettingsResponse, StageRole,
 } from '@contract';
 
@@ -77,6 +77,8 @@ export const api = {
   // ── Chats ──
   chats: (query: string, signal?: AbortSignal) => request<ChatListResponse>('GET', `/api/chats?q=${encodeURIComponent(query)}`, undefined, signal),
   catalog: (signal?: AbortSignal) => request<CatalogResponse>('GET', '/api/chats/catalog', undefined, signal),
+  pinFolder: (folder: string | null, pinned: boolean) => request<{ pinned: string[] }>('PUT', '/api/chats/pins', { folder, pinned }),
+  setChatSort: (sort: ChatSort) => request<{ sort: ChatSort }>('PUT', '/api/chats/sort', { sort }),
   hiddenChats: (signal?: AbortSignal) => request<{ chats: HiddenChat[] }>('GET', '/api/chats/hidden', undefined, signal),
   hideChats: (sessionIds: string[]) => request<{ hidden: number }>('POST', '/api/chats/hide', { sessionIds }),
   unhideChats: (sessionIds: string[]) => request<{ restored: number }>('POST', '/api/chats/unhide', { sessionIds }),

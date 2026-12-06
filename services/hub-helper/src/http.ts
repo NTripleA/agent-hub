@@ -491,6 +491,11 @@ function registerChatRoutes(app: FastifyInstance, deps: HttpDeps): void {
   app.get('/api/chats/catalog', async () => chats().chats.catalog());
 
   const many = z.object({ sessionIds: z.array(z.string().min(1).max(200)).min(1).max(500) });
+  app.put('/api/chats/pins', async (request) => {
+    const body = z.object({ folder: z.string().min(1).max(2048).nullable(), pinned: z.boolean() }).parse(request.body);
+    return chats().chats.pin(body.folder, body.pinned);
+  });
+  app.put('/api/chats/sort', async (request) => chats().chats.setSort(z.object({ sort: z.enum(['recent', 'az']) }).parse(request.body).sort));
   app.get('/api/chats/hidden', async () => ({ chats: await chats().chats.hidden() }));
   app.post('/api/chats/hide', async (request) => chats().chats.hide(many.parse(request.body).sessionIds));
   app.post('/api/chats/unhide', async (request) => chats().chats.unhide(many.parse(request.body).sessionIds));
