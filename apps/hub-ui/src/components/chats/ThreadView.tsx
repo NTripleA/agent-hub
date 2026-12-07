@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import type { Agent, AttachmentRecord, CatalogResponse, ChatMessage, ChatView, Delivery, HandoffView, Selection } from '@contract';
 import { api, ApiFailure, errorMessage } from '@/lib/api';
-import { AGENT_LABEL, selectionLabel, timeLabel } from '@/lib/chat';
+import { AGENT_LABEL, modeLabel, selectionLabel, timeLabel } from '@/lib/chat';
 import { useHubRefresh, useSessionEvents } from '@/lib/events';
 import { Icon } from '../Icons';
 import { Composer } from './Composer';
@@ -286,6 +286,14 @@ export function ThreadView({ sessionId, catalog, phone, listOpen, onToggleList, 
 
   const onSelection = (agent: Agent, next: Selection) => {
     setNotice(null);
+    // CloudCLI sets Claude's own mode when a message is sent; a running turn keeps the one it started with.
+    // "Ask before acting" and "Auto · hub checks" are both answered by the hub, so moving between them is immediate.
+    const hubAnswered = (mode: string) => mode === 'default' || mode === 'hub_auto';
+    if (agent === view.agent && view.run.running && next.permissionMode !== selection.permissionMode
+      && !(hubAnswered(next.permissionMode) && hubAnswered(selection.permissionMode))) {
+      const label = (mode: string) => modeLabel(agent, mode, catalog);
+      setNotice(`${label(next.permissionMode)} starts with your next message; this turn keeps running as ${label(selection.permissionMode)}.`);
+    }
     if (agent !== view.agent && panel) {
       setNotice('The orchestrator stays on Claude Code. Change its model in Board settings, or here.');
     } else if (agent !== view.agent) {
@@ -380,6 +388,8 @@ export function ThreadView({ sessionId, catalog, phone, listOpen, onToggleList, 
           </div>
         ) : null}
         <Composer
+          key={target}
+          draftKey={`chat:${view.thread?.id ?? target}`}
           catalog={catalog}
           agent={view.agent}
           selection={selection}

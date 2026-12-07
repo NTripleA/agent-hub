@@ -51,6 +51,13 @@ export function actionHash(toolName: string, input: unknown): string {
 /** One line describing the action, for the inbox (never sent to Telegram, D4). */
 export function summarizeAction(toolName: string, input: unknown): string {
   const source = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const questions = parseQuestions(toolName, input);
+  if (questions) {
+    return questions.map((question) => question.question).join(' · ');
+  }
+  if (toolName === 'ExitPlanMode') {
+    return 'Claude has a plan and wants to start';
+  }
   if (toolName === 'Bash' && typeof source.command === 'string') {
     return source.command;
   }
@@ -62,4 +69,35 @@ export function summarizeAction(toolName: string, input: unknown): string {
   }
   const json = canonicalJson(input);
   return `${toolName} ${json.length > 200 ? `${json.slice(0, 197)}…` : json}`;
+}
+
+export type AskedQuestion = { question: string; header: string; options: Array<{ label: string; description: string }>; multiSelect: boolean };
+
+/** Claude's AskUserQuestion: its questions and options, or null for any other tool. */
+export function parseQuestions(toolName: string, input: unknown): AskedQuestion[] | null {
+  if (toolName !== 'AskUserQuestion') {
+    return null;
+  }
+  const list = (input as { questions?: unknown } | null)?.questions;
+  if (!Array.isArray(list) || list.length === 0) {
+    return null;
+  }
+  const out: AskedQuestion[] = [];
+  for (const raw of list) {
+    const item = (raw ?? {}) as Record<string, unknown>;
+    if (typeof item.question !== 'string') {
+      continue;
+    }
+    const options = Array.isArray(item.options) ? item.options : [];
+    out.push({
+      question: item.question,
+      header: typeof item.header === 'string' ? item.header : '',
+      multiSelect: item.multiSelect === true,
+      options: options.flatMap((option) => {
+        const value = (option ?? {}) as Record<string, unknown>;
+        return typeof value.label === 'string' ? [{ label: value.label, description: typeof value.description === 'string' ? value.description : '' }] : [];
+      }),
+    });
+  }
+  return out.length ? out : null;
 }

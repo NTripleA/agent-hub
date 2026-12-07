@@ -515,7 +515,7 @@ function NewChat({ catalog, folders, initialFolder, phone, listOpen, onToggleLis
         </div>
       </div>
       <div className="thread-foot">
-        <Composer catalog={catalog} agent={agent} selection={selection} existing={false} running={false} canStop={false} tokens={null}
+        <Composer draftKey="new-chat" catalog={catalog} agent={agent} selection={selection} existing={false} running={false} canStop={false} tokens={null}
           supportsClear={false} blocked={null} onSend={start} onStop={async () => undefined} onClear={null} onSchedule={null}
           onSelection={(nextAgent, next) => {
             setAgent(nextAgent);

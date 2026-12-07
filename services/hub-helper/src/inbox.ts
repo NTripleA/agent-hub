@@ -9,7 +9,8 @@ import type {
   ApprovalView, InboxCategory, InboxCounts, InboxDetail, InboxListItem, InboxListResponse, InboxMedia, InboxStep,
 } from './contract.js';
 import type { Db } from './db.js';
-import { rememberOffer } from './rules.js';
+import { rememberInfo } from './rules.js';
+import { parseQuestions } from './approvals/action.js';
 
 export const CATEGORIES: InboxCategory[] = ['media', 'listing', 'code', 'other'];
 
@@ -64,7 +65,8 @@ function parseJson<T>(text: string | null, fallback: T): T {
 
 export function approvalView(row: ApprovalRow, db?: Db): ApprovalView {
   return {
-    remember: db ? rememberOffer(db, row) : null,
+    ...(db ? (({ offer, blocked }) => ({ remember: offer, rememberBlocked: blocked }))(rememberInfo(db, row)) : { remember: null, rememberBlocked: null }),
+    questions: parseQuestions(row.tool_name, parseJson<unknown>(row.input_json, null)),
     id: row.id,
     agent: row.agent,
     source: row.source,

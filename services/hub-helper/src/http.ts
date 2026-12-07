@@ -335,6 +335,12 @@ export async function createHttpServer(deps: HttpDeps): Promise<FastifyInstance>
     return deps.approvals.answerLive(approvalId, allow, message ?? null, via(request), remember ?? null);
   });
 
+  app.post('/api/approvals/:id/questions', async (request) => {
+    const { id: approvalId } = id.parse(request.params);
+    const { answers } = z.object({ answers: z.record(z.string().max(2000), z.string().max(4000)) }).parse(request.body);
+    return deps.approvals.answerQuestions(approvalId, answers, via(request));
+  });
+
   // Remembered permissions ("Always allow"), for Settings.
   app.get('/api/permission-rules', async () => ({ rules: listRules(deps.db) }));
   app.delete('/api/permission-rules/:id', async (request) => {

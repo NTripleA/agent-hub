@@ -5,7 +5,8 @@ import { useId, useRef, useState } from 'react';
 import type { InboxDetail } from '@contract';
 import { api, errorMessage } from '@/lib/api';
 import { snoozeChoices } from '@/lib/time';
-import { AlwaysAllow } from '../AlwaysAllow';
+import { AlwaysAllow, AlwaysAllowBlocked } from '../AlwaysAllow';
+import { QuestionCard } from '../QuestionCard';
 
 /**
  * Approve / Send back with feedback / Snooze, from the Inbox design.
@@ -49,6 +50,15 @@ export function ActionBar({ detail, onActed }: { detail: InboxDetail; onActed: (
     void act('send-back', () => api.sendBack(item.id, text), 'sent_back');
   };
 
+  if (approval?.questions && approval.status === 'live') {
+    return (
+      <div className="actions">
+        <QuestionCard questions={approval.questions} busy={busy !== null}
+          onAnswer={(answers) => void act('answer', () => api.answerQuestions(approval.id, answers), 'approved')} />
+        {error ? <p className="form-error" role="alert">{error}</p> : null}
+      </div>
+    );
+  }
   return (
     <form className="actions" onSubmit={(event) => event.preventDefault()}>
       <label htmlFor={fieldId} className="label">
@@ -90,7 +100,7 @@ export function ActionBar({ detail, onActed }: { detail: InboxDetail; onActed: (
       {!question && approval?.remember && !blocked ? (
         <AlwaysAllow rules={approval.remember.rules} busy={busy !== null}
           onPick={(scope) => void act('approve', () => api.approve(item.id, feedback.trim(), scope), 'approved')} />
-      ) : null}
+      ) : !question && approval?.rememberBlocked && !blocked ? <AlwaysAllowBlocked reason={approval.rememberBlocked} /> : null}
       {snoozing ? (
         <div className="snooze-menu" role="group" aria-label="Snooze until">
           {snoozeChoices().map((choice) => (

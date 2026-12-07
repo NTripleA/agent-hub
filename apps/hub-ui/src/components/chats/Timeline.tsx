@@ -12,11 +12,12 @@ import { useState } from 'react';
 import type { Agent, ChatApprovalMarker, ChatMessage, ChatView, HandoffView } from '@contract';
 import { api, errorMessage } from '@/lib/api';
 import { AGENT_LABEL, HANDOFF_MARK, timeLabel, toolInputObject, toolSummary } from '@/lib/chat';
-import { AlwaysAllow } from '../AlwaysAllow';
+import { AlwaysAllow, AlwaysAllowBlocked } from '../AlwaysAllow';
 import { Lightbox } from '../Lightbox';
+import { QuestionCard } from '../QuestionCard';
 import { Markdown } from './Markdown';
 
-type Entry =
+export type Entry =
   | { type: 'message'; at: string; message: ChatMessage; result: ChatMessage | null }
   | { type: 'approval'; at: string; approval: ChatApprovalMarker }
   | { type: 'handoff'; at: string; handoff: HandoffView };
@@ -78,10 +79,150 @@ function withHeaders(list: Entry[]): Array<{ entry: Entry; header: boolean }> {
   });
 }
 
+const STEP_KINDS = new Set(['tool_use', 'tool_result', 'thinking']);
+const OPEN_APPROVAL = new Set(['live', 'waiting', 'interrupting']);
+
+/** A tool call, a thinking block, or an approval that's been answered: folded into a turn's steps. */
+function isStep(entry: Entry): boolean {
+  return entry.type === 'message' ? STEP_KINDS.has(entry.message.kind) && !entry.message.contextCleared && !entry.message.isCompactSummary
+    : entry.type === 'approval' && !OPEN_APPROVAL.has(entry.approval.status);
+}
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+/** "Ran 6 commands, edited 2 files, thought twice": what a run of steps did, in words. */
+export function stepsSummary(steps: Entry[]): string {
+  const counts = new Map<string, number>();
+  const files = { edited: new Set<string>(), read: new Set<string>() };
+  let thoughts = 0;
+  let approvals = 0;
+  for (const entry of steps) {
+    if (entry.type === 'approval') {
+      approvals += 1;
+      continue;
+    }
+    if (entry.type !== 'message') {
+      continue;
+    }
+    if (entry.message.kind === 'thinking') {
+      thoughts += 1;
+      continue;
+    }
+    const { verb, target } = toolSummary(entry.message);
+    if (verb === 'edit' || verb === 'write') {
+      files.edited.add(target);
+    } else if (verb === 'read') {
+      files.read.add(target);
+    } else {
+      counts.set(verb, (counts.get(verb) ?? 0) + 1);
+    }
+  }
+  const parts: string[] = [];
+  const add = (verb: string, text: (count: number) => string) => {
+    const count = counts.get(verb);
+    if (count) {
+      parts.push(text(count));
+      counts.delete(verb);
+    }
+  };
+  add('run', (n) => `ran ${plural(n, 'command')}`);
+  if (files.edited.size) {
+    parts.push(`edited ${plural(files.edited.size, 'file')}`);
+  }
+  if (files.read.size) {
+    parts.push(`read ${plural(files.read.size, 'file')}`);
+  }
+  add('search', (n) => `searched ${n === 1 ? 'once' : `${n} times`}`);
+  add('web', (n) => `${plural(n, 'web lookup')}`);
+  add('agent', (n) => `ran ${plural(n, 'sub-agent')}`);
+  add('plan', () => 'updated the plan');
+  add('hub', (n) => `${plural(n, 'hub step')}`);
+  const other = [...counts.values()].reduce((sum, n) => sum + n, 0);
+  if (other) {
+    parts.push(plural(other, 'other step'));
+  }
+  if (thoughts) {
+    parts.push(thoughts === 1 ? 'thought once' : `thought ${thoughts} times`);
+  }
+  if (approvals) {
+    parts.push(plural(approvals, 'approval'));
+  }
+  const text = parts.join(', ');
+  return text ? text[0]!.toUpperCase() + text.slice(1) : 'Steps';
+}
+
+type Item =
+  | { kind: 'entry'; entry: Entry; header: boolean }
+  | { kind: 'steps'; entries: Entry[]; header: boolean; first: Entry }
+  | { kind: 'recap'; key: string; minutes: number; steps: Entry[] };
+
+const RECAP_MINUTES = 3;
+const RECAP_STEPS = 15;
+
+/** Steps fold into one line per stretch; a long finished turn ends with a recap (what it did, how long it took). */
+function layout(list: Array<{ entry: Entry; header: boolean }>, running: boolean): Item[] {
+  const items: Item[] = [];
+  let pending: Array<{ entry: Entry; header: boolean }> = [];
+  const flush = () => {
+    if (pending.length >= 2) {
+      items.push({ kind: 'steps', entries: pending.map((row) => row.entry), header: pending[0]!.header, first: pending[0]!.entry });
+    } else {
+      items.push(...pending.map((row) => ({ kind: 'entry' as const, entry: row.entry, header: row.header })));
+    }
+    pending = [];
+  };
+  let turn: Entry[] = [];
+  const endTurn = (last: boolean) => {
+    const steps = turn.filter(isStep);
+    if (turn.length > 1 && !(last && running)) {
+      const minutes = (Date.parse(turn.at(-1)!.at) - Date.parse(turn[0]!.at)) / 60_000;
+      if (minutes >= RECAP_MINUTES || steps.length >= RECAP_STEPS) {
+        items.push({ kind: 'recap', key: `recap-${turn[0]!.at}`, minutes, steps });
+      }
+    }
+    turn = [];
+  };
+  for (const row of list) {
+    const userMessage = row.entry.type === 'message' && row.entry.message.role === 'user' && row.entry.message.kind === 'text';
+    if (userMessage) {
+      flush();
+      endTurn(false);
+    }
+    if (!userMessage) {
+      turn.push(row.entry);
+    }
+    if (isStep(row.entry)) {
+      pending.push(row);
+    } else {
+      flush();
+      items.push({ kind: 'entry', entry: row.entry, header: row.header });
+    }
+  }
+  flush();
+  endTurn(true);
+  return items;
+}
+
 export function Timeline({ messages, view, onChanged }: { messages: ChatMessage[]; view: ChatView; onChanged: () => void }) {
+  const items = layout(withHeaders(entries(messages, view)), view.run.running);
   return (
     <div className="timeline">
-      {withHeaders(entries(messages, view)).map(({ entry, header }, index) => {
+      {items.map((item, index) => {
+        if (item.kind === 'recap') {
+          return <Recap key={`${item.key}-${index}`} minutes={item.minutes} steps={item.steps} />;
+        }
+        if (item.kind === 'steps') {
+          const first = item.first;
+          const sessionId = first.type === 'message' ? first.message.sessionId : view.sessionId;
+          const agent = agentOf(view, sessionId);
+          return (
+            <div key={`steps-${first.type === 'message' ? first.message.id : index}-${index}`} className="turn">
+              {item.header ? <div className="turn-head"><AgentGlyph agent={agent} />{AGENT_LABEL[agent]}{sessionNote(view, sessionId)} · {timeLabel(first.at)}</div> : null}
+              <Steps entries={item.entries} view={view} onChanged={onChanged} />
+            </div>
+          );
+        }
+        const { entry, header } = item;
         const key = `${entry.type}-${entry.type === 'message' ? entry.message.id : entry.type === 'approval' ? entry.approval.id : entry.handoff.id}-${index}`;
         if (entry.type === 'approval') {
           return <ApprovalMarker key={key} approval={entry.approval} onChanged={onChanged} />;
@@ -103,6 +244,46 @@ export function Timeline({ messages, view, onChanged }: { messages: ChatMessage[
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** A stretch of tool calls and thinking, folded to one line; open it to see each step. While one runs, it says which. */
+function Steps({ entries: steps, view, onChanged }: { entries: Entry[]; view: ChatView; onChanged: () => void }) {
+  const [open, setOpen] = useState(false);
+  const last = steps.at(-1)!;
+  const runningStep = view.run.running && last.type === 'message' && last.message.kind === 'tool_use' && !last.message.toolResult && !last.result
+    ? toolSummary(last.message) : null;
+  return (
+    <div className={`steps${open ? ' open' : ''}`}>
+      <button type="button" className="steps-summary" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <svg className="steps-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+        <span>{stepsSummary(steps)}</span>
+        {runningStep ? <span className="steps-now"> · now: {runningStep.verb} <span className="mono">{runningStep.target}</span></span> : null}
+      </button>
+      {open ? (
+        <div className="steps-list">
+          {steps.map((entry, index) => (entry.type === 'approval'
+            ? <ApprovalMarker key={`a-${entry.approval.id}-${index}`} approval={entry.approval} onChanged={onChanged} />
+            : entry.type === 'message' ? <AgentPart key={`m-${entry.message.id}-${index}`} message={entry.message} result={entry.result} /> : null))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** The end of a long turn: how long it took and what it did, for when you come back to it. */
+function Recap({ minutes, steps }: { minutes: number; steps: Entry[] }) {
+  const edited = [...new Set(steps.flatMap((entry) => (entry.type === 'message' && entry.message.kind === 'tool_use'
+    && ['edit', 'write'].includes(toolSummary(entry.message).verb) ? [toolSummary(entry.message).target.split('/').at(-1) ?? ''] : [])))].filter(Boolean);
+  const took = minutes < 1 ? 'under a minute' : minutes < 90 ? `${Math.round(minutes)} min` : `${(minutes / 60).toFixed(1)} h`;
+  return (
+    <div className="recap" role="note" aria-label="Turn recap">
+      <span className="recap-label">Recap</span>
+      <span>
+        {took} · {steps.length ? stepsSummary(steps).toLowerCase() : 'no steps'}
+        {edited.length ? <> · changed {edited.slice(0, 6).map((name, index) => <span key={name}>{index ? ', ' : ' '}<span className="mono">{name}</span></span>)}{edited.length > 6 ? ` and ${edited.length - 6} more` : ''}</> : null}
+      </span>
     </div>
   );
 }
@@ -234,10 +415,20 @@ function ApprovalMarker({ approval, onChanged }: { approval: ChatApprovalMarker;
       setBusy(false);
     }
   };
+  if (approval.questions && approval.status === 'live') {
+    return (
+      <div className="marker marker-open">
+        <div className="marker-title">{AGENT_LABEL[approval.agent]} asks you</div>
+        <QuestionCard questions={approval.questions} busy={busy} onAnswer={(answers) => void act(() => api.answerQuestions(approval.id, answers))} />
+        {error ? <p className="form-error" role="alert">{error}</p> : null}
+      </div>
+    );
+  }
   return (
     <div className={`marker${open ? ' marker-open' : ''}`}>
       <div className="marker-title">
-        {AGENT_LABEL[approval.agent]} asked to run <span className="inline-code">{approval.summary}</span>
+        {approval.questions ? <>{AGENT_LABEL[approval.agent]} asked: <span>{approval.summary}</span></>
+          : <>{AGENT_LABEL[approval.agent]} asked to run <span className="inline-code">{approval.summary}</span></>}
       </div>
       <div className="marker-lines">
         {approvalLines(approval).map((line, index) => (
@@ -260,7 +451,7 @@ function ApprovalMarker({ approval, onChanged }: { approval: ChatApprovalMarker;
       {open && approval.remember && (approval.status === 'live' || approval.itemId) ? (
         <AlwaysAllow rules={approval.remember.rules} busy={busy}
           onPick={(scope) => void act(() => (approval.status === 'live' ? api.answerPrompt(approval.id, true, scope) : api.approve(approval.itemId!, '', scope)))} />
-      ) : null}
+      ) : open && approval.rememberBlocked ? <AlwaysAllowBlocked reason={approval.rememberBlocked} /> : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
     </div>
   );

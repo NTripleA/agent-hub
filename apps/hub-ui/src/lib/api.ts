@@ -106,6 +106,8 @@ export const api = {
   discardHandoff: (id: string) => request<HandoffView>('POST', `/api/handoffs/${encodeURIComponent(id)}/discard`),
   answerPrompt: (approvalId: string, allow: boolean, remember?: RememberScope) =>
     request<unknown>('POST', `/api/approvals/${encodeURIComponent(approvalId)}/answer`, { allow, ...(remember ? { remember } : {}) }),
+  answerQuestions: (approvalId: string, answers: Record<string, string>) =>
+    request<unknown>('POST', `/api/approvals/${encodeURIComponent(approvalId)}/questions`, { answers }),
   permissionRules: (signal?: AbortSignal) => request<{ rules: PermissionRuleView[] }>('GET', '/api/permission-rules', undefined, signal),
   forgetRule: (id: string) => request<{ ok: true }>('DELETE', `/api/permission-rules/${encodeURIComponent(id)}`),
   // ── Board ──

@@ -118,10 +118,12 @@ export function ApprovalDetails({ approval }: { approval: ApprovalView }) {
   return (
     <>
       <div className={`status-line ${status.tone}`} role="status" data-testid="approval-status">{status.text}</div>
-      <div className="field">
-        <span className="label">{AGENT[approval.agent]} asks to run{approval.source === 'live_prompt' ? ` (${approval.tool_name})` : ''}</span>
-        <ToolInput approval={approval} />
-      </div>
+      {approval.questions ? null : (
+        <div className="field">
+          <span className="label">{AGENT[approval.agent]} asks to run{approval.source === 'live_prompt' ? ` (${approval.tool_name})` : ''}</span>
+          <ToolInput approval={approval} />
+        </div>
+      )}
       {approval.reason ? <dl className="kv"><dt>Why</dt><dd>{approval.reason}</dd></dl> : null}
       {approval.result ? (
         <div className="field">

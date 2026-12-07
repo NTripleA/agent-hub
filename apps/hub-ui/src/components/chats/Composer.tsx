@@ -33,7 +33,23 @@ type Props = {
   onClear: (() => Promise<void>) | null;
   onSchedule: ((content: string, at: Date) => Promise<void>) | null;
   onSelection: (agent: Agent, selection: Selection) => void;
+  /** Keeps what you're writing per chat (this device), so switching chats doesn't lose it. */
+  draftKey?: string;
 };
+
+const DRAFT_PREFIX = 'hub.draft.';
+
+function readDraft(key: string | undefined): { text: string; attachments: AttachmentRecord[] } {
+  if (!key || typeof window === 'undefined') {
+    return { text: '', attachments: [] };
+  }
+  try {
+    const stored = JSON.parse(localStorage.getItem(DRAFT_PREFIX + key) ?? 'null') as { text?: unknown; attachments?: unknown } | null;
+    return { text: typeof stored?.text === 'string' ? stored.text : '', attachments: Array.isArray(stored?.attachments) ? stored.attachments as AttachmentRecord[] : [] };
+  } catch {
+    return { text: '', attachments: [] };
+  }
+}
 
 function localInputValue(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, '0');
@@ -42,8 +58,19 @@ function localInputValue(date: Date): string {
 
 export function Composer(props: Props) {
   const { catalog, agent, selection, running, tokens, blocked } = props;
-  const [text, setText] = useState('');
-  const [attachments, setAttachments] = useState<AttachmentRecord[]>([]);
+  const [text, setText] = useState(() => readDraft(props.draftKey).text);
+  const [attachments, setAttachments] = useState<AttachmentRecord[]>(() => readDraft(props.draftKey).attachments);
+  // Saved as you type; an empty box removes the draft.
+  useEffect(() => {
+    if (!props.draftKey) {
+      return;
+    }
+    if (text.trim() || attachments.length) {
+      localStorage.setItem(DRAFT_PREFIX + props.draftKey, JSON.stringify({ text, attachments, savedAt: Date.now() }));
+    } else {
+      localStorage.removeItem(DRAFT_PREFIX + props.draftKey);
+    }
+  }, [props.draftKey, text, attachments]);
   const [uploading, setUploading] = useState(0);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -287,10 +314,10 @@ export function Composer(props: Props) {
         {attachments.length > 0 || uploading > 0 ? (
           <div className="attachments">
             {attachments.map((file, index) => (
-              <span key={file.path} className={`attachment${previews[file.path] ? ' has-thumb' : ''}`}>
-                {previews[file.path] ? (
-                  <button type="button" className="attachment-open" aria-label={`Preview ${file.name}`} onClick={() => setViewing(previews[file.path]!)}>
-                    <img src={previews[file.path]} alt="" className="attachment-thumb" />
+              <span key={file.path} className={`attachment${previews[file.path] ?? file.previewUrl ? ' has-thumb' : ''}`}>
+                {previews[file.path] ?? file.previewUrl ? (
+                  <button type="button" className="attachment-open" aria-label={`Preview ${file.name}`} onClick={() => setViewing((previews[file.path] ?? file.previewUrl)!)}>
+                    <img src={previews[file.path] ?? file.previewUrl} alt="" className="attachment-thumb" />
                   </button>
                 ) : null}
                 <span className="attachment-name">{file.name}</span>

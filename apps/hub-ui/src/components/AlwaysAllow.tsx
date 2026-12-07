@@ -19,3 +19,8 @@ export function AlwaysAllow({ rules, busy, onPick }: { rules: string[]; busy: bo
     </div>
   );
 }
+
+/** Why there's no "Always allow" for this one, so the buttons don't just seem to be missing. */
+export function AlwaysAllowBlocked({ reason }: { reason: string }) {
+  return <p className="hint">No “Always allow” here: {reason.replace(/`([^`]+)`/g, '$1')}. Pushes, installs, network tools and changes outside the folder always ask.</p>;
+}

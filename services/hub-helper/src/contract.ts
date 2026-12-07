@@ -75,6 +75,10 @@ export type ApprovalView = {
   feedback: string | null;
   /** What "Always allow" would remember; null when it isn't offered (pushes, uploads, installs, Codex, decided). */
   remember: { rules: string[] } | null;
+  /** Why "Always allow" isn't offered for this one (it's gated), when that's the reason. */
+  rememberBlocked: string | null;
+  /** Claude asked you to choose (AskUserQuestion): the questions and their options. */
+  questions: AskedQuestion[] | null;
   /** Output of a command the hub ran (Codex), parsed. */
   result: { exitCode: number | null; signal: string | null; stdout: string; stderr: string; timedOut: boolean; error?: string } | null;
   interrupted_at: string | null;
@@ -231,7 +235,13 @@ export type ChatApprovalMarker = {
   decidedVia: string | null;
   /** What "Always allow" would remember; null when it isn't offered. */
   remember: { rules: string[] } | null;
+  /** Why "Always allow" isn't offered for this one (it's gated), when that's the reason. */
+  rememberBlocked: string | null;
+  /** Claude asked you to choose (AskUserQuestion): the questions and their options. */
+  questions: AskedQuestion[] | null;
 };
+
+export type AskedQuestion = { question: string; header: string; options: Array<{ label: string; description: string }>; multiSelect: boolean };
 
 /** A remembered permission (Settings → Remembered permissions). */
 export type PermissionRuleView = { id: string; scope: 'thread' | 'global'; rule: string; createdAt: string; threadTitle: string | null };

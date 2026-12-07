@@ -509,6 +509,18 @@ export class ApprovalService {
     return finished;
   }
 
+  /** Answers Claude's AskUserQuestion: the picked labels (or typed text) per question go back as the tool's answers. */
+  answerQuestions(approvalId: string, answers: Record<string, string>, via: Via): ApprovalRow {
+    const approval = this.get(approvalId);
+    if (approval.status !== 'live' || !approval.cloudcli_request_id || approval.tool_name !== 'AskUserQuestion') {
+      throw new ConflictError(`this question is ${approval.status === 'live' ? 'not a question' : approval.status}`);
+    }
+    const input = JSON.parse(approval.input_json) as Record<string, unknown>;
+    this.deps.channel.send({ type: 'chat.permission-response', requestId: approval.cloudcli_request_id, allow: true, updatedInput: { ...input, answers } });
+    const summary = Object.entries(answers).map(([question, answer]) => `${question}: ${answer}`).join('\n');
+    return this.finish(approval, 'done', { decision: 'allow', decided_via: via, feedback: summary || null });
+  }
+
   /** Stores the rules "Always allow" offers for this approval (in its chat, or everywhere). */
   private remember(approval: ApprovalRow, scope: RememberScope): void {
     const offer = rememberOffer(this.deps.db, approval);

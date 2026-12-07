@@ -23,7 +23,8 @@ import type {
 import { getSetting, iso, newId, setSetting, type Clock, type Db } from './db.js';
 import type { ChatImages } from './chat-images.js';
 import type { HubEvents } from './events.js';
-import { HUB_AUTO, rememberOffer } from './rules.js';
+import { HUB_AUTO, rememberInfo } from './rules.js';
+import { parseQuestions } from './approvals/action.js';
 import { handoffView, type HandoffRow } from './handoffs.js';
 import { toChatMessage, type LiveSessions } from './live.js';
 import type { Logger } from './log.js';
@@ -525,7 +526,9 @@ export class ChatService {
             id: approval.id, sessionId: bySessionId.get(approval.thread_session_id) ?? '', itemId: approval.item_id,
             agent: approval.agent, summary: approval.summary ?? '', status: approval.status, source: approval.source,
             receivedAt: approval.received_at, interruptedAt: approval.interrupted_at, decidedAt: approval.decided_at,
-            decision: approval.decision, decidedVia: approval.decided_via, remember: rememberOffer(db, approval),
+            decision: approval.decision, decidedVia: approval.decided_via,
+            ...(({ offer, blocked }) => ({ remember: offer, rememberBlocked: blocked }))(rememberInfo(db, approval)),
+            questions: approval.status === 'live' ? parseQuestions(approval.tool_name, (() => { try { return JSON.parse(approval.input_json) as unknown; } catch { return null; } })()) : null,
           })),
         },
       };

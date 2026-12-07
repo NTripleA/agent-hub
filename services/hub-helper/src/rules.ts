@@ -43,12 +43,13 @@ export function removeRule(db: Db, id: string): boolean {
 type OfferRow = { source: string; agent: string; tool_name: string; input_json: string; thread_session_id: string | null; status: string };
 
 /**
- * The rules "Always allow" would remember for this approval, or null when it isn't offered: Codex requests (those are
- * always pushes, pull requests, uploads or installs), chats the hub didn't start, decided approvals, and gated actions.
+ * The rules "Always allow" would remember for this approval, or why it isn't offered. Nothing at all (both null) for
+ * Codex requests (always pushes, pull requests, uploads or installs), chats the hub didn't start, and decided approvals.
  */
-export function rememberOffer(db: Db, row: OfferRow): { rules: string[] } | null {
+export function rememberInfo(db: Db, row: OfferRow): { offer: { rules: string[] } | null; blocked: string | null } {
+  const none = { offer: null, blocked: null };
   if (row.source !== 'live_prompt' || row.agent !== 'claude' || !row.thread_session_id || !['live', 'waiting'].includes(row.status)) {
-    return null;
+    return none;
   }
   const folder = (db.prepare('SELECT t.folder FROM thread_sessions s JOIN threads t ON t.id = s.thread_id WHERE s.id = ?')
     .get(row.thread_session_id) as { folder: string } | undefined)?.folder ?? null;
@@ -56,8 +57,12 @@ export function rememberOffer(db: Db, row: OfferRow): { rules: string[] } | null
   try {
     input = JSON.parse(row.input_json);
   } catch {
-    return null;
+    return none;
   }
   const result = rulesFor({ toolName: row.tool_name, input, folder });
-  return 'rules' in result ? { rules: result.rules } : null;
+  return 'rules' in result ? { offer: { rules: result.rules }, blocked: null } : { offer: null, blocked: result.gated };
+}
+
+export function rememberOffer(db: Db, row: OfferRow): { rules: string[] } | null {
+  return rememberInfo(db, row).offer;
 }

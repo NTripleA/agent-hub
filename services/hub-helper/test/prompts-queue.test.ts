@@ -185,3 +185,19 @@ test('an uploaded picture gets a hub URL, so the message you just sent can show 
   assert.match(stored.previewUrl ?? '', /^\/api\/chat-images\/[0-9a-f]{32}\.png$/);
   assert.equal((await w.chats.upload('notes.txt', 'text/plain', Buffer.from('hi'))).previewUrl, undefined);
 });
+
+test('Claude\'s questions: never answered by auto mode or a rule; your picks go back as its answers', async () => {
+  const h = harness({ folder });
+  chatSession(h, 's1', HUB_AUTO);
+  const input = { questions: [{ question: 'Which database?', header: 'Storage', multiSelect: false,
+    options: [{ label: 'SQLite', description: 'One file, no server' }, { label: 'Postgres', description: 'A server' }] }] };
+  await h.emit(prompt('s1', 'q1', input, h.clock.now, 'AskUserQuestion'));
+  assert.equal(approvalCount(h), 1, 'auto mode leaves questions to you');
+  const row = h.db.prepare('SELECT id, summary FROM approvals').get() as { id: string; summary: string };
+  assert.equal(row.summary, 'Which database?');
+  assert.throws(() => h.service.answerLive(row.id, true, null, 'desktop', 'global'), /always ask/);
+  h.service.answerQuestions(row.id, { 'Which database?': 'SQLite' }, 'phone');
+  assert.deepEqual(answers(h).at(-1), { type: 'chat.permission-response', requestId: 'q1', allow: true,
+    updatedInput: { ...input, answers: { 'Which database?': 'SQLite' } } });
+  assert.equal((h.db.prepare('SELECT status FROM approvals WHERE id = ?').get(row.id) as { status: string }).status, 'done');
+});
