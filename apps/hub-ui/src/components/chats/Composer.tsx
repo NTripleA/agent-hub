@@ -10,6 +10,7 @@ import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type 
 import type { Agent, AttachmentRecord, CatalogResponse, Selection } from '@contract';
 import { api, errorMessage } from '@/lib/api';
 import { AGENT_LABEL, compactNumber, modeLabel, selectionLabel } from '@/lib/chat';
+import { Lightbox } from '../Lightbox';
 import { MarkdownInput } from './MarkdownInput';
 import { AgentGlyph } from './Timeline';
 import { Picker } from './Picker';
@@ -50,6 +51,8 @@ export function Composer(props: Props) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [viewing, setViewing] = useState<string | null>(null);
+  const scheduleBox = useRef<HTMLDivElement>(null);
   /** Thumbnails for attached pictures, by stored path (local object URLs, freed when removed or sent). */
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const fileInput = useRef<HTMLInputElement>(null);
@@ -184,6 +187,30 @@ export function Composer(props: Props) {
 
   const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer.types).includes('Files');
 
+  // The schedule popup closes on a click outside it or Escape, like the picker.
+  useEffect(() => {
+    if (!scheduleOpen) {
+      return undefined;
+    }
+    const onDown = (event: PointerEvent) => {
+      const target = event.target as Element;
+      if (!scheduleBox.current?.contains(target) && !target.closest('[data-popup-toggle="schedule"]')) {
+        setScheduleOpen(false);
+      }
+    };
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setScheduleOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [scheduleOpen]);
+
   const schedule = async () => {
     if (!props.onSchedule || !text.trim()) {
       setError('Write the message to schedule first.');
@@ -224,7 +251,7 @@ export function Composer(props: Props) {
           }} />
       ) : null}
       {scheduleOpen ? (
-        <div role="dialog" aria-label="Schedule this message" className="picker schedule">
+        <div role="dialog" aria-label="Schedule this message" className="picker schedule" ref={scheduleBox}>
           <label className="label" htmlFor="schedule-at">Send this message at</label>
           <input id="schedule-at" type="datetime-local" className="input input-wide" value={when} min={localInputValue(new Date())} onChange={(event) => setWhen(event.target.value)} />
           <p className="hint">CloudCLI sends it then, even if this page is closed. If the agent is busy at that time, it waits for the run to end.</p>
@@ -261,7 +288,11 @@ export function Composer(props: Props) {
           <div className="attachments">
             {attachments.map((file, index) => (
               <span key={file.path} className={`attachment${previews[file.path] ? ' has-thumb' : ''}`}>
-                {previews[file.path] ? <img src={previews[file.path]} alt="" className="attachment-thumb" /> : null}
+                {previews[file.path] ? (
+                  <button type="button" className="attachment-open" aria-label={`Preview ${file.name}`} onClick={() => setViewing(previews[file.path]!)}>
+                    <img src={previews[file.path]} alt="" className="attachment-thumb" />
+                  </button>
+                ) : null}
                 <span className="attachment-name">{file.name}</span>
                 <button type="button" aria-label={`Remove ${file.name}`} onClick={() => {
                   setAttachments(attachments.filter((_, other) => other !== index));
@@ -299,12 +330,12 @@ export function Composer(props: Props) {
           ) : null}
           <span className="spacer" />
           {props.onSchedule ? (
-            <button type="button" className="tool-btn bordered" aria-label="Schedule this message" title="Schedule this message" aria-expanded={scheduleOpen}
+            <button type="button" className="tool-btn bordered" aria-label="Schedule this message" title="Schedule this message" aria-expanded={scheduleOpen} data-popup-toggle="schedule"
               disabled={Boolean(blocked)} onClick={() => { setPickerOpen(false); setScheduleOpen(!scheduleOpen); }}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></svg>
             </button>
           ) : null}
-          <button type="button" className="select-btn" aria-expanded={pickerOpen} aria-haspopup="dialog" disabled={!catalog || Boolean(blocked)}
+          <button type="button" className="select-btn" aria-expanded={pickerOpen} aria-haspopup="dialog" data-popup-toggle="picker" disabled={!catalog || Boolean(blocked)}
             onClick={() => { setScheduleOpen(false); setPickerOpen(!pickerOpen); }}>
             <AgentGlyph agent={agent} />
             <span className="select-label">{selectionLabel(agent, selection, catalog)}</span>
@@ -330,6 +361,7 @@ export function Composer(props: Props) {
         <div className="composer-hint">Enter to send · Shift+Enter for a new line{modes.length > 1 ? ' · Tab to change modes' : ''} · Paste or drop images</div>
       </form>
       {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {viewing ? <Lightbox url={viewing} alt="Attached picture, full size" onClose={() => setViewing(null)} /> : null}
     </div>
   );
 }

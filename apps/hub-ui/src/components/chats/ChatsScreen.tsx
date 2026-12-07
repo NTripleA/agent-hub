@@ -21,7 +21,19 @@ import { ImportFolders } from './ImportFolders';
 import { AgentGlyph } from './Timeline';
 import { ThreadHeaderButtons, ThreadHeaderShell, ThreadView } from './ThreadView';
 
-const KIND_LABEL = { repo: 'repo', folder: 'folder', loose: 'loose' } as const;
+const KIND_LABEL = { repo: 'Git repository', folder: 'Folder', loose: 'No folder' } as const;
+
+/** What kind of place a folder is, as an icon before its name: a repo, a plain folder, or "No folder". */
+function FolderIcon({ kind }: { kind: FolderKind }) {
+  return (
+    <svg className={`folder-icon ${kind}`} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"
+      strokeLinejoin="round" role="img" aria-label={KIND_LABEL[kind]}>
+      {kind === 'repo' ? <><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="8" r="2" /><path d="M6 7v10M18 10c0 4-6 4-11 7" /></>
+        : kind === 'folder' ? <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          : <><path d="M4 13l2-8h12l2 8" /><path d="M4 13v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5h-5a3 3 0 0 1-6 0z" /></>}
+    </svg>
+  );
+}
 
 /** What the list shows (this device only; sort and pins are shared, on the Mac). Empty lists mean "all". */
 type Filters = { agents: Agent[]; status: 'any' | 'needs' | 'working'; within: 0 | 1 | 7 | 30; kinds: FolderKind[] };
@@ -200,16 +212,30 @@ export function ChatsScreen() {
             const count = `${ids.length} chat${ids.length === 1 ? '' : 's'}`;
             return (
               <div key={folder.folder ?? 'loose'} className="folder">
-                <div className="folder-head" title={folder.folder ?? undefined}>
-                  <span>
-                    {folder.pinned ? <svg className="pin-mark" width="11" height="11" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="Pinned"><path d="M15 3l6 6-3 1-4 4 1 5-2 2-4-4-5 5-1-1 5-5-4-4 2-2 5 1 4-4z" /></svg> : null}
-                    {folder.name}{folder.missing ? <span className="muted"> (folder gone)</span> : null}
+                <div className={`folder-head${folder.pinned ? ' pinned' : ''}`} title={folder.folder ?? 'Chats that didn’t run in a project folder'}>
+                  <span className="folder-name">
+                    <FolderIcon kind={folder.kind} />
+                    <span className="folder-label">{folder.name}{folder.missing ? <span className="muted"> (folder gone)</span> : null}</span>
                   </span>
-                  <span className="folder-tail">
-                    {KIND_LABEL[folder.kind]}
+                  <span className="folder-actions">
+                    <button type="button" className="icon-btn hover-only" aria-label={`New chat in ${folder.name}`} title="New chat here"
+                      onClick={() => go({ chat: null, isNew: true, folder: folder.folder ?? 'none' })}>
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                    </button>
+                    <button type="button" className={`icon-btn${folder.pinned ? ' on' : ' hover-only'}`} aria-pressed={folder.pinned}
+                      aria-label={folder.pinned ? `Unpin ${folder.name}` : `Pin ${folder.name} to the top`} title={folder.pinned ? 'Unpin' : 'Pin to top'}
+                      onClick={() => void api.pinFolder(folder.folder, !folder.pinned).then(refresh, (failure: unknown) => setActionError(errorMessage(failure)))}>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill={folder.pinned ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M15 3l6 6-3 1-4 4 1 5-2 2-4-4-5 5-1-1 5-5-4-4 2-2 5 1 4-4z" />
+                      </svg>
+                    </button>
+                    <button type="button" className="icon-btn hover-only" aria-label={`Hide all ${count} in ${folder.name}`} title={`Hide all ${count}`}
+                      onClick={() => void manage('hide', ids, `all ${count} in ${folder.name}`)}>
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="5" rx="1" /><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4" />
+                      </svg>
+                    </button>
                     <RowMenu label={`More for the ${folder.name} folder`} items={[
-                      { label: folder.pinned ? 'Unpin' : 'Pin to top',
-                        run: () => void api.pinFolder(folder.folder, !folder.pinned).then(refresh, (failure: unknown) => setActionError(errorMessage(failure))) },
                       { label: `Hide all ${count}`, run: () => void manage('hide', ids, `all ${count} in ${folder.name}`) },
                       { label: `Delete all ${count}…`, danger: true, run: () => void manage('delete', ids, `all ${count} in ${folder.name}`) },
                     ]} />
@@ -431,8 +457,10 @@ function NewChat({ catalog, folders, initialFolder, phone, listOpen, onToggleLis
   onBack: () => void;
   onStarted: (sessionId: string) => void;
 }) {
-  const [choice, setChoice] = useState<string>(initialFolder ?? folders[0]?.folder ?? NO_FOLDER);
-  const [other, setOther] = useState('');
+  // `none` is "No folder"; a folder the list doesn't offer goes into "Another folder…".
+  const listed = initialFolder !== null && folders.some((option) => option.folder === initialFolder);
+  const [choice, setChoice] = useState<string>(initialFolder === 'none' ? NO_FOLDER : listed ? initialFolder! : initialFolder ? OTHER : folders[0]?.folder ?? NO_FOLDER);
+  const [other, setOther] = useState(initialFolder && initialFolder !== 'none' && !listed ? initialFolder : '');
   const [agent, setAgent] = useState<Agent>('claude');
   const [selection, setSelection] = useState<Selection>({ model: null, effort: null, permissionMode: 'default' });
 
@@ -463,7 +491,7 @@ function NewChat({ catalog, folders, initialFolder, phone, listOpen, onToggleLis
             <label htmlFor="new-folder" className="label">Folder</label>
             <select id="new-folder" className="input input-wide" value={choice} onChange={(event) => setChoice(event.target.value)}>
               {folders.map((option) => <option key={option.folder} value={option.folder}>{option.name} ({option.folder})</option>)}
-              <option value={NO_FOLDER}>No folder: a new folder just for this chat</option>
+              <option value={NO_FOLDER}>No folder (for one-off chats)</option>
               <option value={OTHER}>Another folder…</option>
             </select>
             {choice === OTHER ? (
@@ -472,10 +500,17 @@ function NewChat({ catalog, folders, initialFolder, phone, listOpen, onToggleLis
                 <input id="new-folder-path" className="input input-wide mono" placeholder="~/Projects/site" value={other} onChange={(event) => setOther(event.target.value)} />
               </>
             ) : null}
-            <span className="hint">
-              The agent works in this folder. {agent === 'claude' ? 'For Claude Code the hub adds a .mcp.json there (kept out of git) so it can file reviews and questions; a folder that already has one is left alone. ' : ''}
-              Permission prompts go to your Inbox and phone.
-            </span>
+            {choice === NO_FOLDER ? (
+              <span className="hint">
+                The chat is listed under <strong>No folder</strong>. Nothing is added to your projects: the agent still needs somewhere to work, so the hub
+                gives the chat an empty scratch folder of its own, out of the way in <span className="mono">~/.agent-hub/loose</span>.
+              </span>
+            ) : (
+              <span className="hint">
+                The agent works in this folder. {agent === 'claude' ? 'For Claude Code the hub adds a .mcp.json there (kept out of git) so it can file reviews and questions; a folder that already has one is left alone. ' : ''}
+                Permission prompts go to your Inbox and phone.
+              </span>
+            )}
           </div>
         </div>
       </div>

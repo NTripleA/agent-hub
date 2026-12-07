@@ -111,3 +111,40 @@ test('a picture you send shows in your message straight away', async ({ page }) 
   const picture = sent.getByRole('img', { name: 'Picture 1 sent with this message' });
   await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(20);
 });
+
+test('the model picker closes when you click outside it, so typing goes to the message box', async ({ page }) => {
+  await openChat(page, 'Fix the checkout page');
+  await page.getByRole('button', { name: /Claude Code · default model/ }).click();
+  const picker = page.getByRole('dialog', { name: 'Agent and model' });
+  await expect(picker).toBeVisible();
+  await page.getByLabel('Message Claude Code').click();
+  await expect(picker).toBeHidden();
+  await page.keyboard.type('hello');
+  await expect(page.getByLabel('Message Claude Code')).toHaveValue('hello');
+  // The button still toggles it.
+  await page.getByRole('button', { name: /Claude Code · default model/ }).click();
+  await expect(picker).toBeVisible();
+  await page.getByRole('button', { name: /Claude Code · default model/ }).click();
+  await expect(picker).toBeHidden();
+});
+
+test('an attached picture opens full size before sending; the viewer sits over the whole page', async ({ page }) => {
+  await openChat(page, 'Fix the checkout page');
+  await page.getByLabel('Message Claude Code').focus();
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 40;
+    canvas.height = 30;
+    canvas.getContext('2d')!.fillRect(0, 0, 40, 30);
+    const blob = await new Promise<Blob>((resolve) => canvas.toBlob((value) => resolve(value!), 'image/png'));
+    const data = new DataTransfer();
+    data.items.add(new File([blob], 'image.png', { type: 'image/png' }));
+    document.getElementById('thread-msg')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await page.getByRole('button', { name: /^Preview pasted-/ }).click();
+  const viewer = page.getByRole('dialog', { name: 'Picture' });
+  await expect(viewer.getByRole('img')).toBeVisible();
+  expect(await viewer.evaluate((element) => element.parentElement === document.body), 'rendered into <body>, over everything').toBe(true);
+  await viewer.click({ position: { x: 5, y: 5 } });
+  await expect(viewer).toBeHidden();
+});

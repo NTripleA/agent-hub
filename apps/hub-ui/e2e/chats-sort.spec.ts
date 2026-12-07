@@ -11,17 +11,15 @@ test.beforeEach(async ({ request }) => {
 const list = (page: Page) => page.getByRole('region', { name: 'Chat folders' });
 const folderNames = (page: Page) => list(page).locator('.folder-head > span:first-child').allInnerTexts();
 
-test('pin a folder to the top from its menu; unpin puts it back', async ({ page }) => {
+test('pin a folder to the top from its header; unpin puts it back', async ({ page }) => {
   await page.goto('/chats/');
   await expect.poll(() => folderNames(page)).toEqual(['site', 'thumbnails']);
-  await list(page).getByRole('button', { name: 'More for the thumbnails folder' }).click();
-  await page.getByRole('menuitem', { name: 'Pin to top' }).click();
+  await list(page).getByRole('button', { name: 'Pin thumbnails to the top' }).click();
   await expect.poll(() => folderNames(page)).toEqual(['thumbnails', 'site']);
-  await expect(list(page).locator('.folder-head').first().getByRole('img', { name: 'Pinned' })).toBeVisible();
+  await expect(list(page).getByRole('button', { name: 'Unpin thumbnails' })).toHaveAttribute('aria-pressed', 'true');
   await page.reload();
   await expect.poll(() => folderNames(page)).toEqual(['thumbnails', 'site']);
-  await list(page).getByRole('button', { name: 'More for the thumbnails folder' }).click();
-  await page.getByRole('menuitem', { name: 'Unpin' }).click();
+  await list(page).getByRole('button', { name: 'Unpin thumbnails' }).click();
   await expect.poll(() => folderNames(page)).toEqual(['site', 'thumbnails']);
 });
 
@@ -65,4 +63,15 @@ test('status filters: needs you, and working', async ({ page, request }) => {
   await panel.getByRole('button', { name: 'Needs you' }).click();
   await expect(page.getByText('No chats match these filters.')).toBeVisible();
   await panel.getByRole('button', { name: 'Clear filters' }).click();
+});
+
+test('the + in a folder\'s header starts a chat there; "No folder" says where the chat goes', async ({ page }) => {
+  await page.goto('/chats/');
+  await list(page).getByRole('button', { name: 'New chat in thumbnails' }).click();
+  await expect(page).toHaveURL(/new=1/);
+  const folder = page.locator('#new-folder');
+  await expect(folder.locator('option:checked')).toHaveText(/^thumbnails /);
+  await folder.selectOption({ label: 'No folder (for one-off chats)' });
+  await expect(page.getByText('The chat is listed under')).toContainText('No folder');
+  await expect(page.getByText('The chat is listed under')).toContainText('~/.agent-hub/loose');
 });

@@ -38,8 +38,19 @@ export function Picker({ catalog, agent, selection, existing, lockAgent = false,
         onClose();
       }
     };
+    // A click anywhere outside closes it too (nothing changes, as with Escape), so typing goes back to the message box.
+    const onDown = (event: PointerEvent) => {
+      const target = event.target as Element;
+      if (!dialog.current?.contains(target) && !target.closest('[data-popup-toggle="picker"]')) {
+        onClose();
+      }
+    };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onDown);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onDown);
+    };
   }, [onClose]);
 
   const chooseAgent = (next: Agent) => {

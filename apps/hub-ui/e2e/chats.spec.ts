@@ -22,8 +22,8 @@ test('the list groups chats by folder; a chat shows its history with tool calls 
   await page.goto('/chats/');
   const list = page.getByRole('region', { name: 'Chat folders' });
   await expect(list.locator('.folder-head').first()).toContainText('site');
-  await expect(list.locator('.folder-head').first()).toContainText('repo');
-  await expect(list.locator('.folder').nth(1).locator('.folder-head')).toContainText('folder');
+  await expect(list.locator('.folder-head').first().getByRole('img', { name: 'Git repository' })).toBeVisible();
+  await expect(list.locator('.folder').nth(1).locator('.folder-head').getByRole('img', { name: 'Folder' })).toBeVisible();
   await expect(list.locator('.chat-row')).toHaveCount(3);
 
   await list.getByRole('link', { name: /Fix the checkout page/ }).click();
@@ -179,8 +179,8 @@ test('switching agent: summary, edit, send; the chat continues on Codex in a new
 test('a new chat with no folder gets its own folder; attachments and scheduling go to CloudCLI', async ({ page, request }) => {
   const h = hub(request);
   await page.goto('/chats/');
-  await page.getByRole('button', { name: 'New chat' }).click();
-  await page.getByLabel('Folder', { exact: true }).selectOption({ label: 'No folder: a new folder just for this chat' });
+  await page.getByRole('button', { name: 'New chat', exact: true }).click();
+  await page.locator('#new-folder').selectOption({ label: 'No folder (for one-off chats)' });
   await page.locator('input[type=file]').setInputFiles({ name: 'brief.txt', mimeType: 'text/plain', buffer: Buffer.from('Make it blue') });
   await expect(page.locator('.attachment')).toContainText('brief.txt');
   await page.getByLabel('Message Claude Code').fill('Read the brief and suggest a palette');
